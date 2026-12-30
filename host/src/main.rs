@@ -3,6 +3,7 @@ mod bridge;
 mod catalog;
 mod chat;
 mod extra;
+mod http;
 mod mapping;
 #[cfg(test)]
 mod missing_glyph_tests;
@@ -39,7 +40,7 @@ fn main() -> Result<()> {
     // Kit Avatar paints the image slot whenever `:src` is set; without an
     // HTTP client remote URLs stay empty circles (NullHttpClient). Same
     // requirement as Kit Storybook / the text_max_lines example.
-    let http_client = reqwest_client::ReqwestClient::user_agent("clj-gpui/host")?;
+    let http_client = http::HostHttpClient::user_agent("clj-gpui/host")?;
 
     application()
         // 0.6.1 exposes the shared complete Lucide catalog. Clojure icon

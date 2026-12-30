@@ -2322,3 +2322,71 @@
     (runtime/invoke-callback! (:on-edits tree) [{:start-byte 0 :new-end-byte 1 :text "A"}])
     (runtime/invoke-callback! (:on-token-hover tree) {:id "ada" :hovered true})
     (is (= [[{:start-byte 0 :new-end-byte 1 :text "A"}] {:id "ada" :hovered true}] @seen))))
+
+(deftest kit-120-new-widgets-and-callbacks
+  (let [seen (atom [])
+        tree (runtime/export-tree
+              (ui/window {:layout-direction :rtl
+                          :reduce-motion :reduce
+                          :popups-beyond-window false}
+                         (ui/grid-layout
+                          [{:id :metrics :col 0 :row 0 :col-span 6 :row-span 2
+                            :drag-handle-only true :locked false
+                            :content (ui/vstack
+                                      (ui/grid-drag-handle (ui/label "Drag"))
+                                      (ui/button "Ping" #(swap! seen conj :ping)))}]
+                          {:id "board" :columns 12 :row-height 48 :compaction :vertical
+                           :selected :metrics
+                           :on-change #(swap! seen conj [:grid %])
+                           :on-select #(swap! seen conj [:grid-sel %])})
+                         (ui/radial-bar-chart
+                          [{:id :cpu :label "CPU" :value 72 :color "#3b82f6"}]
+                          {:max 100 :track true :accessibility-label "CPU"})
+                         (ui/scatter-chart
+                          [{:id :p1 :label "A" :x 10 :y 42}]
+                          {:x-domain [0 100] :y-domain [0 100] :y-axis true})
+                         (ui/live-region "Saved" {:id "status" :assertive true})
+                         (ui/kbd {:label "⌘K"})
+                         (ui/settings [{:id :gen :label "General" :section "App" :items []}]
+                                      {:id "prefs"})
+                         (ui/tabs :a {:items [{:id :a :label "A"} {:id :b :label "B"}]
+                                      :on-reorder #(swap! seen conj [:reorder %])})
+                         (ui/data-table {:columns [{:id :name :label "Name" :fixed-right true}]
+                                         :rows [{:id :r1 :cells ["A"]} {:id :r2 :cells ["B"]}]
+                                         :multiple true :frozen-rows 1 :multi-sort true
+                                         :selected [:r1 :r2]
+                                         :on-change #(swap! seen conj [:tbl %])})
+                         (ui/list [{:id :x :label "X"} {:id :y :label "Y"}]
+                                  {:multiple true :selected [:x :y]
+                                   :on-change #(swap! seen conj [:lst %])})
+                         (ui/tree [{:id :t1 :label "T1"} {:id :t2 :label "T2"}]
+                                  {:multiple true :selected [:t1 :t2]
+                                   :on-change #(swap! seen conj [:tr %])})))
+        nodes (:children tree)]
+    (is (= ["grid-layout" "chart" "chart" "live-region" "kbd" "settings" "tabs" "data-table" "list" "tree"]
+           (mapv :type nodes)))
+    (is (= "radial-bar" (get-in nodes [1 :variant])))
+    (is (= "scatter" (get-in nodes [2 :variant])))
+    (is (= 10 (get-in nodes [2 :items 0 :x])))
+    (is (= 42 (get-in nodes [2 :items 0 :value])))
+    (is (true? (get-in nodes [3 :assertive])))
+    (is (= "⌘K" (get-in nodes [4 :label])))
+    (is (true? (get-in nodes [5 :searchable])))
+    (is (= "App" (get-in nodes [5 :items 0 :section])))
+    (is (= "right" (get-in nodes [7 :options 0 :fixed])))
+    (is (= ["r1" "r2"] (get-in nodes [7 :value])))
+    (is (= ["x" "y"] (get-in nodes [8 :value])))
+    (is (= ["t1" "t2"] (get-in nodes [9 :value])))
+    (runtime/invoke-callback! (get-in nodes [0 :items 0 :content :children 1 :on-click]))
+    (runtime/invoke-callback! (get-in nodes [0 :on-select]) "metrics")
+    (runtime/invoke-callback! (get-in nodes [6 :on-reorder]) {:from 0 :to 1 :from-id "a" :to-id "b"})
+    (runtime/invoke-callback! (get-in nodes [7 :on-change]) ["r1" "r2"])
+    (runtime/invoke-callback! (get-in nodes [8 :on-change]) ["x" "y"])
+    (runtime/invoke-callback! (get-in nodes [9 :on-change]) ["t1" "t2"])
+    (is (= [:ping
+            [:grid-sel :metrics]
+            [:reorder {:from 0 :to 1 :from-id :a :to-id :b}]
+            [:tbl [:r1 :r2]]
+            [:lst [:x :y]]
+            [:tr [:t1 :t2]]]
+           @seen))))

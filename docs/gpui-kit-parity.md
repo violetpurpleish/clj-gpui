@@ -1,17 +1,17 @@
 # GPUI Kit parity audit
 
-Audit target: the repository's locked **gpui-kit 0.9.0**, **gpui-component 0.9.0**, **gpui-base 0.9.0**, and **gpui-pre 0.3.11**. This is a source audit, not an assertion that having a constructor is equivalent to exposing every native API. `gpui-shell` and `gpui-webview` remain the two deliberate subsystem exclusions.
+Audit target: the repository's locked **gpui-kit 1.2.0**, **gpui-component 1.2.0**, **gpui-base 1.2.0**, and official **gpui 0.3.0**. This is a source audit, not an assertion that having a constructor is equivalent to exposing every native API. `gpui-shell` and `gpui-webview` remain the two deliberate subsystem exclusions.
 
-The reproducible source indexes record [Component declarations and trait contracts](inventory/gpui-component-0.9.0.tsv) and [Base declarations and trait contracts](inventory/gpui-base-0.9.0.tsv). These indexes include implementation modules; public reachability and macro-generated APIs require the family audit below. Regenerate it with:
+The reproducible source indexes record [Component declarations and trait contracts](inventory/gpui-component-1.2.0.tsv) and [Base declarations and trait contracts](inventory/gpui-base-1.2.0.tsv). These indexes include implementation modules; public reachability and macro-generated APIs require the family audit below. Regenerate it with:
 
 ```sh
-python3 scripts/inventory-kit.py /path/to/gpui-component-0.9.0/src > docs/inventory/gpui-component-0.9.0.tsv
-python3 scripts/inventory-kit.py /path/to/gpui-base-0.9.0/src > docs/inventory/gpui-base-0.9.0.tsv
+python3 scripts/inventory-kit.py /path/to/gpui-component-1.2.0/src > docs/inventory/gpui-component-1.2.0.tsv
+python3 scripts/inventory-kit.py /path/to/gpui-base-1.2.0/src > docs/inventory/gpui-base-1.2.0.tsv
 ```
 
 The checks below include inherent builders, `ParentElement`/typed child contracts, state and delegate rendering hooks, callback normalization in `gpui.ui`, wire deserialization, and the production renderer. Native implementation details such as entities, focus handles, scroll handles and action types are represented by retained host state and declarative properties, rather than passed across the JVM boundary.
 
-The [0.9.0 migration audit](gpui-kit-0.9.0-migration.md) covers ColorSelect, Diff, SpeechButton/Waveform/Indicator, ResizeHandle, theme compatibility and additions to existing widgets since 0.7.0. Older source inventories remain available for comparison.
+The [1.2.0 migration audit](gpui-kit-1.2.0-migration.md) covers GridLayout/GridDragHandle, RadialBarChart, ScatterChart, LiveRegion, multi-selection, TabBar reordering, searchable Settings, root window globals, and additions since 0.9.0. Older migration notes and source inventories remain available for comparison.
 
 ## Child composition
 
@@ -121,7 +121,9 @@ Native deferred builders now use a per-window weak reference to RootView. The ac
 | Marker / MarkerIcon / MarkerContent | `marker-*` | Existing role/variant/loading/shimmer/separator and children |
 | MessageScroller | `message-scroller` | Shared native row renderer; existing append/prepend/remeasure/follow/style/jump-button hooks |
 | NavStack / NavPage | `nav-stack`, `nav-page` | Shared native page renderer; existing host-evaluated transition recipes and retained back/forward pages |
-| LineChart / AreaChart / BarChart / PieChart / RadarChart / CandlestickChart / SankeyChart | `chart` and named helpers | Existing data/series/color/axes/labels/gradient/radius/interpolation and tooltip content adapters |
+| LineChart / AreaChart / BarChart / PieChart / RadarChart / CandlestickChart / SankeyChart / RadialBarChart / ScatterChart | `chart` and named helpers | All nine native chart families including RadialBarChart, ScatterChart, Candlestick overlay lines/y-axis, Pie inner-radius-ratio, and `:accessibility-label` |
+| GridLayout / GridLayoutState / GridItem / GridArea / grid_drag_handle | `grid-layout`, `grid-drag-handle` | Retained draggable/resizable grid layout with compaction, reflow, selection, custom drag handles, and nested production widgets |
+| LiveRegion | `live-region` | Accessible polite/assertive live status region |
 | TextView (Markdown / HTML), TextViewStyle, FrontmatterPlugin | `markdown`, `html` | Added stream fade/motion/style, scrollable, selection format, max lines, code/table action slots, link events, MDX and source-targeted native block/inline plugins |
 | Theme / ThemeSet / ThemeRegistry / semantic tokens | `gpui.theme`, `:theme` | Existing named/custom themes and semantic configuration |
 
@@ -145,6 +147,6 @@ Kit 0.7.0 fixed Select dismissal forwarding and individual Accordion disabled st
 
 The production tests in `host/src/renderer_integration_tests.rs` run `RootView` inside the actual Kit `Root`. They check stateful children under dialogs, sheets, dock panels, navigation pages, data-table cells and both scrollers; native control entity retention; anonymous slot identities; new native families; live callbacks after tree replacement; controlled calendar updates without callback echo; Markdown block/inline controls; provider request/reply routing; dock layout echoes without reload loops; offscreen callback freshness; Unicode selection clipping; annotation updates; and native Textarea growth/search without entity replacement. Clojure tests exercise normalization, nullable booleans and callback export. Explicit platform rendering tests are separate from the headless interaction suite.
 
-The earlier 0.6.6 validation baseline is recorded in [its migration notes](gpui-kit-0.6.6-migration.md). Current release verification and API changes are documented in [the 0.9.0 migration guide](gpui-kit-0.9.0-migration.md).
+The earlier 0.6.6 and 0.9.0 validation baselines are recorded in their migration notes. Current release verification and API changes are documented in [the 1.2.0 migration guide](gpui-kit-1.2.0-migration.md).
 
 Usage: [widget composition](widget-composition.md), [editor providers/search/clipboard](editor-providers.md).

@@ -735,7 +735,13 @@ impl CallbackQueue {
         if let QueuedAction::WidgetValue { key, event, .. } = &action
             && matches!(
                 event.as_str(),
-                "visible-rows" | "visible-columns" | "matched-count" | "hover" | "search"
+                "visible-rows"
+                    | "visible-columns"
+                    | "matched-count"
+                    | "hover"
+                    | "search"
+                    | "link-hover"
+                    | "text-hover"
             )
         {
             self.pending.retain(|pending| !matches!(pending, QueuedAction::WidgetValue{key:k,event:e,..} if k == key && e == event));
@@ -1099,6 +1105,12 @@ impl QueuedAction {
                     "search" => node.on_search,
                     "layout-change" => node.on_layout_change,
                     "panel-event" => node.on_panel_event,
+                    "select" => node.on_select,
+                    "reorder" => node.on_reorder,
+                    "task-toggle" => node.on_task_toggle,
+                    "link-hover" => node.on_link_hover,
+                    "text-click" => node.on_text_click,
+                    "text-hover" => node.on_text_hover,
                     _ => None,
                 };
                 callback
@@ -1250,6 +1262,16 @@ pub fn configure_popup_menu(mut menu: PopupMenu, node: &Node) -> PopupMenu {
             gpui_component::Side::Left
         });
     }
+    if let Some(label) = node
+        .accessibility_label
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        menu = menu.accessibility_label(label.to_string());
+    }
+    if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+        menu = menu.accessibility_id(aid.to_string());
+    }
     menu
 }
 
@@ -1314,6 +1336,9 @@ pub fn fill_popup_menu(
         };
         if item.disabled {
             entry = entry.disabled(true);
+        }
+        if item.danger.unwrap_or(false) {
+            entry = entry.danger();
         }
         if item.checked.unwrap_or(false) {
             entry = entry.checked(true);

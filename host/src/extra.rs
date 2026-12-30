@@ -9,7 +9,6 @@ use crate::protocol::{
     self, ChartLabelLine, Cmd, Item, NavItemCase, NavItemSpec, NavItemWire, NavScalar, Node,
     StyledKeys,
 };
-use chrono::NaiveDate;
 use gpui::{
     AnyElement, App, Axis, Background, Bounds, Context, Corners, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
@@ -20,33 +19,37 @@ use gpui_component::{
     calendar::Date,
     chart::{
         AreaChart, BarChart, CandlestickChart, LineChart, PieChart, RadarChart, RadarLabel,
-        SankeyChart, SankeyLabel,
+        RadialBarChart, SankeyChart, SankeyLabel, ScatterChart,
     },
     dock::{Panel as StyledPanel, PanelControl, PanelEvent},
     h_virtual_list,
     input::InputState,
     plot::shape::{BarAlignment, SankeyAlign, SankeyLink, SankeyValueScale},
-    setting::{NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings},
+    setting::{
+        NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
+        Settings,
+    },
     text::{FrontmatterPlugin, MarkdownExtensions, TextView},
     v_flex, v_virtual_list,
 };
 use gpui_kit as gpui;
 use gpui_kit::component as gpui_component;
+use jiff::civil::Date as CivilDate;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-pub fn parse_iso_date(text: &str) -> Option<NaiveDate> {
+pub fn parse_iso_date(text: &str) -> Option<CivilDate> {
     let text = text.trim();
-    NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .or_else(|_| NaiveDate::parse_from_str(text, "%Y/%m/%d"))
+    CivilDate::strptime("%Y-%m-%d", text)
+        .or_else(|_| CivilDate::strptime("%Y/%m/%d", text))
         .ok()
 }
 
-pub fn format_iso_date(date: NaiveDate) -> String {
-    date.format("%Y-%m-%d").to_string()
+pub fn format_iso_date(date: CivilDate) -> String {
+    date.strftime("%Y-%m-%d").to_string()
 }
 
 pub fn parse_hex_color(text: &str) -> Option<Hsla> {
@@ -1218,6 +1221,7 @@ pub struct ChartPoint {
     pub index: usize,
     pub id: String,
     pub label: String,
+    pub x: Option<f64>,
     pub value: Option<f64>,
     pub values: Vec<f64>,
     pub color: Option<String>,
@@ -1255,6 +1259,7 @@ impl ChartPoint {
             index: 0,
             id: item.id_or_label(),
             label: item.label_or_id(),
+            x: item.x,
             value,
             values,
             color: item.color.clone(),
@@ -2081,6 +2086,9 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
             {
                 bar = bar.tooltip_content(chart_tooltip_content);
             }
+            if let Some(label) = node.accessibility_label.clone() {
+                bar = bar.accessibility_label(label);
+            }
             bar.into_any_element()
         }
         "area" => {
@@ -2190,6 +2198,9 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
             for value in &node.reference_lines {
                 chart = chart.reference_line(*value);
             }
+            if let Some(label) = node.accessibility_label.clone() {
+                chart = chart.accessibility_label(label);
+            }
             chart.into_any_element()
         }
         "pie" => {
@@ -2215,6 +2226,9 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
                 pie = pie.inner_radius_fn(move |arc| arc.data.inner_radius.unwrap_or(node_inner));
             } else if let Some(radius) = node.inner_radius {
                 pie = pie.inner_radius(radius);
+            }
+            if let Some(ratio) = node.inner_radius_ratio {
+                pie = pie.inner_radius_ratio(ratio);
             }
             if let Some(radius) = node.outer_radius {
                 pie = pie.outer_radius(radius);
@@ -2245,6 +2259,9 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
                 .id(SharedString::from(format!("{key}/plot")))
                 .tooltip_name(chart_tooltip_title)
                 .tooltip_value(|p, v, _| chart_tooltip_value(p, 0, v as f64));
+            if let Some(label) = node.accessibility_label.clone() {
+                pie = pie.accessibility_label(label);
+            }
             pie.into_any_element()
         }
         "radar" => {
@@ -2321,6 +2338,9 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
             {
                 radar = radar.tooltip_content(chart_tooltip_content);
             }
+            if let Some(label) = node.accessibility_label.clone() {
+                radar = radar.accessibility_label(label);
+            }
             radar.into_any_element()
         }
         "candlestick" => {
@@ -2364,6 +2384,141 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
             }
             if let Some(v) = node.max_band_width {
                 chart = chart.max_band_width(px(v));
+            }
+            if let Some(v) = node.y_axis {
+                chart = chart.y_axis(v);
+            }
+            if let Some([min, max]) = node.y_domain {
+                chart = chart.y_domain(min, max);
+            }
+            if let Some(n) = node.y_tick_count {
+                chart = chart.y_tick_count(n);
+            }
+            if let Some(v) = &node.y_axis_label_placement {
+                chart = chart.y_axis_label_placement(axis_label_placement(v));
+            }
+            if let Some(v) = node.y_tick_format.clone() {
+                chart = chart.y_tick_format(move |n| format_chart_tick(n, &v));
+            }
+            if !node.series.is_empty() {
+                let palette = chart_5_palette(cx);
+                let meta = chart_series_meta(node);
+                for (i, series) in meta.iter().enumerate() {
+                    let color = series
+                        .stroke
+                        .as_deref()
+                        .or(series.fill.as_deref())
+                        .and_then(parse_hex_color)
+                        .unwrap_or(palette[i % palette.len()]);
+                    chart = chart.line(series.name.clone(), color, move |p| {
+                        p.values.get(i).copied()
+                    });
+                }
+            }
+            if let Some(label) = node.accessibility_label.clone() {
+                chart = chart.accessibility_label(label);
+            }
+            chart.into_any_element()
+        }
+        "radial bar" | "radialbar" => {
+            let radial_data: Vec<ChartPoint> = points
+                .into_iter()
+                .filter(|p| p.series_y().is_some())
+                .collect();
+            let palette = chart_5_palette(cx);
+            let mut chart = RadialBarChart::new(radial_data).value(|p| p.series_y().unwrap_or(0.0));
+            if let Some(max) = node.max {
+                chart = chart.max_value(max as f64);
+            }
+            if let Some(radius) = node.inner_radius {
+                chart = chart.inner_radius(radius);
+            }
+            if let Some(radius) = node.outer_radius {
+                chart = chart.outer_radius(radius);
+            }
+            if let Some(angle) = node.start_angle {
+                chart = chart.start_angle(angle);
+            }
+            if let Some(angle) = node.end_angle {
+                chart = chart.end_angle(angle);
+            }
+            if let Some(track) = node.track {
+                chart = chart.track(track);
+            }
+            chart = chart.color(move |p| {
+                p.color
+                    .as_deref()
+                    .and_then(parse_hex_color)
+                    .unwrap_or(palette[p.index % palette.len()])
+            });
+            chart = chart
+                .interactive(chart_interactive(node))
+                .appear(node.appear.unwrap_or(true))
+                .when_some(node.appear_key.clone(), |chart, key| chart.appear_key(key))
+                .id(SharedString::from(format!("{key}/plot")))
+                .tooltip_name(chart_tooltip_title)
+                .tooltip_value(|p, v| chart_tooltip_value(p, 0, v));
+            if let Some(label) = node.accessibility_label.clone() {
+                chart = chart.accessibility_label(label);
+            }
+            chart.into_any_element()
+        }
+        "scatter" => {
+            let mut scatter_points: Vec<ChartPoint> = node
+                .collection()
+                .iter()
+                .map(ChartPoint::from_item)
+                .filter(|p| p.x.is_some() && (p.series_y().is_some() || !p.values.is_empty()))
+                .enumerate()
+                .map(|(index, point)| point.with_index(index))
+                .collect();
+            ensure_series_values(&mut scatter_points);
+            let n = scatter_points
+                .iter()
+                .map(|p| p.values.len())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let meta = chart_series_meta(node);
+            let palette = chart_5_palette(cx);
+            let any_name = meta.iter().any(|s| !s.name.is_empty());
+            let mut chart = ScatterChart::new(scatter_points).x(|p| p.x.unwrap_or(0.0));
+            for i in 0..n {
+                chart = chart.y(move |p| p.values.get(i).copied().unwrap_or(0.0));
+                if any_name {
+                    chart = chart.name(meta.get(i).map(|s| s.name.clone()).unwrap_or_default());
+                } else if let Some(name) = node.name.as_ref().filter(|_| n == 1) {
+                    chart = chart.name(name.clone());
+                }
+                let series_fill = meta
+                    .get(i)
+                    .and_then(|s| s.fill.as_deref().or(s.stroke.as_deref()))
+                    .or_else(|| (n == 1).then_some(node.stroke.as_deref()).flatten())
+                    .and_then(parse_hex_color)
+                    .unwrap_or(palette[i % palette.len()]);
+                chart = chart.fill(series_fill);
+            }
+            if let Some([min, max]) = node.x_domain {
+                chart = chart.x_domain(min, max);
+            }
+            if let Some([min, max]) = node.y_domain {
+                chart = chart.y_domain(min, max);
+            }
+            if let Some(v) = node.y_axis {
+                chart = chart.y_axis(v);
+            }
+            if let Some(v) = node.y_tick_format.clone() {
+                chart = chart.y_tick_format(move |n| format_chart_tick(n, &v));
+            }
+            chart = chart
+                .interactive(chart_interactive(node))
+                .appear(node.appear.unwrap_or(true))
+                .when_some(node.appear_key.clone(), |chart, key| chart.appear_key(key))
+                .id(SharedString::from(format!("{key}/plot")))
+                .tooltip_title(chart_tooltip_title)
+                .tooltip_value(chart_tooltip_value);
+            if let Some(label) = node.accessibility_label.clone() {
+                chart = chart.accessibility_label(label);
             }
             chart.into_any_element()
         }
@@ -2434,6 +2589,9 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
             chart = chart
                 .tooltip_name(chart_tooltip_title)
                 .tooltip_value(|p, v| chart_tooltip_value(p, 0, v));
+            if let Some(label) = node.accessibility_label.clone() {
+                chart = chart.accessibility_label(label);
+            }
             chart.into_any_element()
         }
         _ => {
@@ -2513,6 +2671,9 @@ pub fn paint_chart(node: &Node, key: &str, cx: &App) -> gpui::AnyElement {
             }
             for value in &node.reference_lines {
                 chart = chart.reference_line(*value);
+            }
+            if let Some(label) = node.accessibility_label.clone() {
+                chart = chart.accessibility_label(label);
             }
             chart.into_any_element()
         }
@@ -2683,11 +2844,15 @@ fn markdown_extensions(node: &Node, key: &str) -> MarkdownExtensions {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     node.frontmatter.hash(&mut hash);
     node.mdx.hash(&mut hash);
+    node.raw_html.hash(&mut hash);
     if node.frontmatter {
         extensions = extensions.frontmatter().plugin(FrontmatterPlugin::new());
     }
     if node.mdx.unwrap_or(false) {
         extensions = extensions.mdx();
+    }
+    if let Some(raw_html) = node.raw_html {
+        extensions = extensions.raw_html(raw_html);
     }
     for (index, item) in node.items.iter().enumerate() {
         let name = format!("{key}/extension/{index}/{}", item.id_or_label());
@@ -2802,6 +2967,47 @@ pub fn paint_markdown_with_state(
                     key: key.clone(),
                     event: "link-click".into(),
                     value: json!(href.as_str()),
+                },
+                cx,
+            );
+        });
+    }
+    if node.on_link_hover.is_some() {
+        let key = node
+            .id
+            .clone()
+            .or_else(|| node.source_path.clone())
+            .unwrap_or_else(|| key.to_string());
+        view = view.on_link_hover(move |href, window, cx| {
+            crate::renderer::window_action_emitter(window, cx)(
+                crate::overlay::QueuedAction::WidgetValue {
+                    key: key.clone(),
+                    event: "link-hover".into(),
+                    value: match href {
+                        Some(url) => json!(url.as_ref()),
+                        None => Value::Null,
+                    },
+                },
+                cx,
+            );
+        });
+    }
+    if node.on_task_toggle.is_some() {
+        let key = node
+            .id
+            .clone()
+            .or_else(|| node.source_path.clone())
+            .unwrap_or_else(|| key.to_string());
+        view = view.on_task_toggle(move |ev, window, cx| {
+            crate::renderer::window_action_emitter(window, cx)(
+                crate::overlay::QueuedAction::WidgetValue {
+                    key: key.clone(),
+                    event: "task-toggle".into(),
+                    value: json!({
+                        "checked": ev.checked(),
+                        "item-range": [ev.item_range().start, ev.item_range().end],
+                        "marker-range": [ev.marker_range().start, ev.marker_range().end],
+                    }),
                 },
                 cx,
             );
@@ -3482,8 +3688,32 @@ fn infer_settings_kind(field: &Item) -> String {
 }
 
 pub fn build_settings(node: &Node, key: &str, cmd_tx: &mpsc::Sender<Cmd>) -> Settings {
-    let mut settings =
-        Settings::new(SharedString::from(key.to_string())).pages(settings_pages(node, cmd_tx));
+    let mut settings = Settings::new(SharedString::from(key.to_string()));
+    let items = node.collection();
+    let pages = settings_pages(node, cmd_tx);
+    let mut current_section: Option<(String, Vec<SettingPage>)> = None;
+    for (item, page) in items.iter().zip(pages) {
+        match item.section.as_deref().filter(|s| !s.is_empty()) {
+            Some(heading) => match &mut current_section {
+                Some((cur, list)) if cur == heading => list.push(page),
+                _ => {
+                    if let Some((cur, list)) = current_section.take() {
+                        settings = settings.section(SettingSection::new(cur).pages(list));
+                    }
+                    current_section = Some((heading.to_string(), vec![page]));
+                }
+            },
+            None => {
+                if let Some((cur, list)) = current_section.take() {
+                    settings = settings.section(SettingSection::new(cur).pages(list));
+                }
+                settings = settings.page(page);
+            }
+        }
+    }
+    if let Some((cur, list)) = current_section {
+        settings = settings.section(SettingSection::new(cur).pages(list));
+    }
     if let Some(width) = node.sidebar_width.filter(|n| n.is_finite() && *n > 0.0) {
         settings = settings.sidebar_width(px(width));
     }

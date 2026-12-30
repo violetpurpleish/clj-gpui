@@ -438,7 +438,7 @@ for constructor shorthand details.
 
 Functions never go on the wire. `gpui.runtime` replaces `fn?` values under `:on-missing-glyphs` / `:on-click` / `:on-change` / `:on-release` / `:on-submit` / `:on-double-click` / `:on-blur` / `:on-escape` / `:on-close` / `:on-copied` / `:on-ok` / `:on-cancel` / `:on-confirm` / `:on-select` / `:on-open-change` / `:on-forward-change` / `:on-query` / `:on-export` / `:on-sort` / `:on-load-more` with ids such as `"cb-2"`. Nested `:items` / `:options` / `:links` / `:series` / `:content` / `:trigger` / `:footer` / `:left` / `:right` are walked too. The registry is rebuilt on every export. `nav-stack` `:item` is a static recipe map (or `"slide"`), not a callback: phase and progress are per-frame and are applied by the host. A Clojure `:item` function is dropped as JSON `false` so it still suppresses `transition-style` rather than resurrecting `slide`.
 
-The native host paints these nodes with [GPUI Kit](https://gpui-kit.com) 0.9.0 (`gpui-kit` crate, `tree-sitter-languages` and `speech`). Icon-bearing widgets load named SVGs from the complete `gpui-kit-assets` catalog or accept inline UTF-8 `icon-svg` content. See [gpui-component.md](gpui-component.md) for the coverage inventory.
+The native host paints these nodes with [GPUI Kit](https://gpui-kit.com) 1.2.0 (`gpui-kit` crate on official `gpui` 0.3.0, `tree-sitter-languages` and `speech`). Icon-bearing widgets load named SVGs from the complete `gpui-kit-assets` catalog or accept inline UTF-8 `icon-svg` content. See [gpui-component.md](gpui-component.md) for the coverage inventory.
 
 A `scroll` node is a vertical overflow viewport. Without `height`, the host gives it `flex: 1` and `min-height: 0` so it takes leftover space in a column instead of growing with its children. `height` is a fixed pixel viewport. `width` constrains the viewport; omitted, it fills the parent. `size` is a square viewport, matching other nodes (it wins over `width` / `height`). Visual styles (`padding`, `bg`, `border`, …) apply to the inner scroll body, not twice. `flex: 1` on other nodes also sets `min-height: 0`.
 
@@ -507,3 +507,7 @@ The wire protocol remains v11. New node kinds and optional properties are descri
 ## GPUI Kit 0.9.0 additions
 
 Protocol v11 gains `color-select`, `diff`, `speech-button`, `speech-waveform`, `speech-indicator`, and `resize-handle` nodes. New callbacks include `on-edits`, `on-token-hover`, `on-add-annotation`, and `on-speech`. Edit batches and their value change share a callback sequence. Editor decoration ranges and edit offsets use UTF-8 bytes; Diff line numbers are one-based. The [0.9 migration guide](gpui-kit-0.9.0-migration.md) specifies the options, event payloads, theme compatibility and platform requirements. Rebuild the host before using these additions.
+
+## GPUI Kit 1.2.0 additions
+
+Protocol v11 gains `grid-layout`, `grid-drag-handle`, and `live-region` nodes, plus `radial-bar` and `scatter` chart variants. New callbacks include `on-reorder`, `on-task-toggle`, `on-link-hover`, `on-text-click`, and `on-text-hover`. Multi-selection on `data-table`, `list`, and `tree` uses vector `value` and vector `on-change` payloads when `multiple` is true. Root windows accept `layout-direction`, `reduce-motion`, `popups-beyond-window`, and `window-menu`. See the [1.2.0 migration guide](gpui-kit-1.2.0-migration.md) for full details.

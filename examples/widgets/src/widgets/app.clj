@@ -1138,8 +1138,91 @@
                       (ui/input (:steady-text state "Edit this text")
                                 {:id "steady-input" :cursor-blink :steady :on-change (set-key :steady-text)}))))
 
+(def ^:private default-grid-areas
+  [{:id :throughput :col 0 :row 0 :col-span 6 :row-span 3}
+   {:id :latency :col 6 :row 0 :col-span 6 :row-span 3}])
+
+(defn- kit-120-panel [state]
+  (let [areas (or (:grid-areas state) default-grid-areas)
+        tabs-order (or (:reorder-tabs state)
+                       [{:id :overview :label "Overview"}
+                        {:id :metrics :label "Metrics"}
+                        {:id :events :label "Events"}])]
+    (ui/vstack {:gap 24}
+               (example "Grid layout" "Drag cards by their header handles or resize from the bottom-right corner."
+                        (ui/grid-layout
+                         (mapv (fn [area]
+                                 (assoc area
+                                        :drag-handle-only true
+                                        :content
+                                        (ui/vstack {:padding 12 :gap 8 :border "#334155"}
+                                                   (ui/grid-drag-handle
+                                                    {:padding 4}
+                                                    (ui/label (if (= (keyword (:id area)) :throughput)
+                                                                "Throughput (drag here)"
+                                                                "Latency (drag here)")
+                                                              {:font-weight :semibold}))
+                                                   (ui/label (str "Cell " (:col area) "," (:row area)
+                                                                  " (" (:col-span area) "x" (:row-span area) ")")))))
+                               areas)
+                         {:id "kit-120-grid" :columns 12 :row-height 40
+                          :selected (:grid-selected state)
+                          :on-change (set-key :grid-areas)
+                          :on-select (set-key :grid-selected)}))
+               (example "Radial bar & scatter charts" "Two new chart families added in GPUI Kit 1.2."
+                        (ui/hstack {:gap 16}
+                                   (ui/radial-bar-chart
+                                    [{:id :cpu :label "CPU" :value 74 :color "#3b82f6"}
+                                     {:id :mem :label "Memory" :value 58 :color "#10b981"}
+                                     {:id :disk :label "Disk" :value 41 :color "#f59e0b"}]
+                                    {:id "kit-120-radial" :height 180 :flex 1 :max 100
+                                     :interactive true :accessibility-label "Resource utilization"})
+                                   (ui/scatter-chart
+                                    [{:id :a :label "us-east" :x 15 :y 22}
+                                     {:id :b :label "us-west" :x 38 :y 47}
+                                     {:id :c :label "eu-west" :x 64 :y 59}
+                                     {:id :d :label "ap-south" :x 85 :y 78}]
+                                    {:id "kit-120-scatter" :height 180 :flex 1
+                                     :x-domain [0 100] :y-domain [0 100] :y-axis true
+                                     :name "Regions" :interactive true
+                                     :accessibility-label "Region latency scatter"})))
+               (example "Multi-select table & reorderable tabs" "Shift/Cmd-click multiple rows or drag tabs to reorder."
+                        (ui/tabs (:reorder-tab state :overview)
+                                 {:items tabs-order
+                                  :on-change (set-key :reorder-tab)
+                                  :on-reorder (fn [{:keys [from to]}]
+                                                (swap! !state update :reorder-tabs
+                                                       (fn [cur]
+                                                         (let [xs (vec (or cur tabs-order))
+                                                               item (nth xs from)
+                                                               without (into (subvec xs 0 from) (subvec xs (inc from)))]
+                                                           (into (conj (subvec without 0 to) item)
+                                                                 (subvec without to))))))})
+                        (ui/data-table
+                         {:id "kit-120-table" :height 150 :multiple true :frozen-rows 1 :multi-sort true
+                          :columns [{:id :service :label "Service" :fixed :left :sort :default}
+                                    {:id :region :label "Region" :sort :default}
+                                    {:id :status :label "Status" :fixed :right}]
+                          :rows [{:id :api :cells ["API Gateway" "us-east" "Healthy"]}
+                                 {:id :auth :cells ["Auth" "eu-west" "Healthy"]}
+                                 {:id :worker :cells ["Worker" "us-west" "Degraded"]}]
+                          :selected (:multi-rows state [:api :worker])
+                          :on-change (set-key :multi-rows)}))
+               (example "Live region, indeterminate checkbox & custom Kbd" "Screen-reader announcements and refined controls."
+                        (ui/hstack {:gap 12 :align :center}
+                                   (ui/button "Announce update"
+                                              #(swap! !state update :announce-count (fnil inc 0)))
+                                   (ui/live-region (str "Updates announced: " (:announce-count state 0))
+                                                   {:id "kit-120-live"})
+                                   (ui/checkbox false {:indeterminate true :text "Partial selection"})
+                                   (ui/kbd {:label "⌘K"}))))))
+
 (def ^:private pages
-  [{:id :kit-090
+  [{:id :kit-120
+    :label "New in 1.2"
+    :description "GridLayout, RadialBarChart, ScatterChart, LiveRegion, multi-selection and reorderable tabs."
+    :panels [kit-120-panel]}
+   {:id :kit-090
     :label "New in 0.9"
     :description "Diff review, color fields, dictation and caret settings."
     :panels [kit-090-panel]}

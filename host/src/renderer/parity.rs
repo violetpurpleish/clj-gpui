@@ -197,6 +197,16 @@ impl RootView {
                     cx,
                 );
             }
+            if let Some(regex) = search.get("regex").and_then(Value::as_bool)
+                && previous.get("regex") != search.get("regex")
+            {
+                state.set_search_regex(regex, cx);
+            }
+            if let Some(whole_word) = search.get("whole-word").and_then(Value::as_bool)
+                && previous.get("whole-word") != search.get("whole-word")
+            {
+                state.set_search_whole_word(whole_word, cx);
+            }
             if search.get("open").and_then(Value::as_bool) == Some(false)
                 && previous.get("open") != search.get("open")
             {
@@ -319,6 +329,9 @@ impl RootView {
         }
         if let Some(v) = node.required {
             field = field.required(v);
+        }
+        if let Some(err) = node.error.as_deref().filter(|s| !s.is_empty()) {
+            field = field.error(err.to_string());
         }
         if let Some(v) = node.label_indent {
             field = field.label_indent(v);
@@ -608,6 +621,9 @@ impl RootView {
             .confirmed(node.checked.unwrap_or(false));
         if let Some(label) = &node.accessibility_label {
             el = el.accessibility_label(label.clone());
+        }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            el = el.accessibility_id(aid.to_string());
         }
         if let Some(icon) = mapping::icon_from_parts(node.check_icon.as_deref(), None) {
             el = el.check_icon(icon);
@@ -1031,6 +1047,9 @@ impl RootView {
             if let Some(label) = &node.accessibility_label {
                 group = group.aria_label(label.clone());
             }
+            if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+                group = group.accessibility_id(aid.to_string());
+            }
             for (i, child) in node.children.iter().enumerate() {
                 let path = format!("{path}-{i}");
                 let key = widget_key(child, &path);
@@ -1291,6 +1310,9 @@ impl RootView {
         if let Some(label) = &node.accessibility_label {
             el = el.accessibility_label(label.clone());
         }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            el = el.accessibility_id(aid.to_string());
+        }
         if let Some(focus) = node.focus_ring {
             el = el.focus_ring(focus);
         }
@@ -1332,18 +1354,20 @@ impl RootView {
                     let dates = node.disabled_dates.clone();
                     state.set_disabled_matcher(
                         gpui_component::calendar::Matcher::custom(move |date| {
-                            dates.contains(&date.format("%Y-%m-%d").to_string())
+                            dates.contains(&date.strftime("%Y-%m-%d").to_string())
                         }),
                         window,
                         cx,
                     );
                 }
                 let [min, max] = node.year_range.unwrap_or_else(|| {
-                    use chrono::Datelike as _;
-                    let year = chrono::Local::now().year();
+                    let year = i32::from(state.today().year());
                     [year - 50, year + 50]
                 });
                 state.set_year_range((min, max), cx);
+            }
+            if let Some(tz) = release_120::parse_time_zone(node.time_zone.as_deref()) {
+                state.set_time_zone(Some(tz), cx);
             }
             if state.date() != desired {
                 state.set_date(desired, window, cx);
@@ -1413,16 +1437,20 @@ impl RootView {
                 }
                 button.into_any_element()
             }
-            "sidebar-group" => SidebarGroup::new(
-                node.title
-                    .clone()
-                    .or_else(|| node.text.clone())
-                    .unwrap_or_default(),
-            )
-            .collapsed(node.collapsed)
-            .children(node.children.iter().cloned().map(SidebarEntry))
-            .render(eid(key), window, cx)
-            .into_any_element(),
+            "sidebar-group" => {
+                let mut group = SidebarGroup::new(
+                    node.title
+                        .clone()
+                        .or_else(|| node.text.clone())
+                        .unwrap_or_default(),
+                )
+                .collapsed(node.collapsed)
+                .children(node.children.iter().cloned().map(SidebarEntry));
+                if let Some(suffix) = node.suffix.clone() {
+                    group = group.suffix(move |_, _| suffix.clone());
+                }
+                group.render(eid(key), window, cx).into_any_element()
+            }
             "sidebar-menu" => {
                 let items = node
                     .children

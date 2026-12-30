@@ -60,9 +60,9 @@ pub(super) fn hour_cycle(value: Option<&str>) -> HourCycle {
         HourCycle::H23
     }
 }
-pub(super) fn parse_time(value: &str) -> Option<chrono::NaiveTime> {
-    chrono::NaiveTime::parse_from_str(value, "%H:%M:%S")
-        .or_else(|_| chrono::NaiveTime::parse_from_str(value, "%H:%M"))
+pub(super) fn parse_time(value: &str) -> Option<jiff::civil::Time> {
+    jiff::civil::Time::strptime("%H:%M:%S", value)
+        .or_else(|_| jiff::civil::Time::strptime("%H:%M", value))
         .ok()
 }
 fn answer_json(answer: &QuestionnaireAnswer) -> Value {
@@ -189,7 +189,7 @@ impl RootView {
                 let TimeFieldEvent::Change(time) = event;
                 if let Some((_, node)) = this.release.times.get(&owned) {
                     let value = time
-                        .format(if node.time_precision.as_deref() == Some("second") {
+                        .strftime(if node.time_precision.as_deref() == Some("second") {
                             "%H:%M:%S"
                         } else {
                             "%H:%M"
@@ -624,9 +624,9 @@ fn default_questionnaire_children(node: &Node) -> Vec<Node> {
     children
 }
 
-pub(super) fn parse_date_time(value: &str) -> Option<chrono::NaiveDateTime> {
-    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M"))
+pub(super) fn parse_date_time(value: &str) -> Option<jiff::civil::DateTime> {
+    jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", value)
+        .or_else(|_| jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M", value))
         .ok()
 }
 pub(super) fn date_time_value(node: &Node, range: bool) -> gpui_component::date_picker::DateTime {
@@ -635,7 +635,7 @@ pub(super) fn date_time_value(node: &Node, range: bool) -> gpui_component::date_
         let value = node.value.as_ref().and_then(Value::as_str).and_then(|s| {
             parse_date_time(s).or_else(|| {
                 extra::parse_iso_date(s).map(|d| {
-                    d.and_time(
+                    d.to_datetime(
                         node.default_time
                             .as_deref()
                             .and_then(parse_time)
@@ -654,11 +654,11 @@ pub(super) fn date_time_value(node: &Node, range: bool) -> gpui_component::date_
         .unwrap_or_default();
     if range {
         DateTime::Range(
-            date.start().map(|d| d.and_time(time)),
-            date.end().map(|d| d.and_time(time)),
+            date.start().map(|d| d.to_datetime(time)),
+            date.end().map(|d| d.to_datetime(time)),
         )
     } else {
-        DateTime::Single(date.start().map(|d| d.and_time(time)))
+        DateTime::Single(date.start().map(|d| d.to_datetime(time)))
     }
 }
 pub(super) fn date_time_json(
@@ -667,7 +667,7 @@ pub(super) fn date_time_json(
 ) -> Value {
     if let Some(precision) = precision {
         json!(value.start().map(|v| {
-            v.format(if precision == "second" {
+            v.strftime(if precision == "second" {
                 "%Y-%m-%dT%H:%M:%S"
             } else {
                 "%Y-%m-%dT%H:%M"

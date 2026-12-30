@@ -6,6 +6,8 @@ mod providers;
 mod release_070;
 #[path = "renderer/release_090.rs"]
 mod release_090;
+#[path = "renderer/release_120.rs"]
+mod release_120;
 #[path = "renderer/text_070.rs"]
 mod text_070;
 #[path = "renderer/text_options.rs"]
@@ -15,11 +17,11 @@ use crate::catalog;
 use crate::chat;
 use crate::extra;
 use crate::mapping;
+use crate::mapping::SliderScale;
 use crate::overlay;
 use crate::preview;
 use crate::protocol::{self, Cmd, HostEvent, Item, Node};
 use crate::rows::{self, RowListDelegate, RowTableDelegate, SelectionSync, TableSelectionSync};
-use chrono::Weekday;
 use gpui::{
     AnyElement, App, Axis, Bounds, ClickEvent, Context, DismissEvent, Element, ElementId, Entity,
     EntityId, Focusable, GlobalElementId, InspectorElementId, LayoutId, PathPromptOptions, Pixels,
@@ -67,7 +69,7 @@ use gpui_component::{
     shimmer::ShimmerText,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
     skeleton::Skeleton,
-    slider::{Slider, SliderEvent, SliderScale, SliderState, SliderValue},
+    slider::{Slider, SliderEvent, SliderState, SliderValue, ValueMapping},
     spinner::Spinner,
     status_bar::StatusBar,
     stepper::{Stepper, StepperItem},
@@ -86,6 +88,7 @@ use gpui_component::{
 use gpui_kit as gpui;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component as gpui_component;
+use jiff::civil::Weekday;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -422,6 +425,8 @@ struct ListSlot {
     fingerprint: u64,
     searchable: bool,
     selectable: bool,
+    multiple: bool,
+    suppress_select: bool,
     on_change: Option<String>,
     on_confirm: Option<String>,
 }
@@ -437,6 +442,9 @@ struct TableSlot {
     column_definition_fingerprint: u64,
     row_fingerprint: u64,
     groups_fingerprint: u64,
+    multiple: bool,
+    multi_sort: bool,
+    frozen_rows: usize,
     on_change: Option<String>,
     on_confirm: Option<String>,
     on_export: Option<String>,
@@ -451,6 +459,8 @@ struct TreeSlot {
     state: Entity<TreeState>,
     items: Vec<TreeItem>,
     fingerprint: u64,
+    multiple: bool,
+    suppress_select: bool,
     on_change: Option<String>,
 }
 
@@ -650,6 +660,7 @@ pub struct RootView {
     parity: parity::State,
     release: release_070::State,
     release_090: release_090::State,
+    release_120: release_120::State,
     text_070: text_070::State,
     dialogs: Vec<overlay::DialogSpec>,
     dialog_live: Rc<RefCell<Vec<overlay::DialogSpec>>>,
@@ -1097,6 +1108,7 @@ impl RootView {
                                     paths.get(path).cloned().map(SharedString::from)
                                 });
                             }
+                            view.sync_window_globals_120(&tree, cx);
                             overlay::acknowledge_dialog_tree(&mut view.dialog_keys, &tree);
                             view.tree_overlays = TreeOverlays {
                                 dialogs: overlay::collect_open_dialogs(&tree),
@@ -1213,6 +1225,7 @@ impl RootView {
             parity: parity::State::default(),
             release: release_070::State::default(),
             release_090: release_090::State::default(),
+            release_120: release_120::State::default(),
             text_070: text_070::State::default(),
             dialogs: Vec::new(),
             dialog_live: Rc::new(RefCell::new(Vec::new())),
@@ -1920,7 +1933,7 @@ impl RootView {
 
         let mut builder = SliderState::new().min(lo).max(hi).step(step);
         if scale.is_logarithmic() {
-            builder = builder.scale(SliderScale::Logarithmic);
+            builder = builder.mapping(ValueMapping::Logarithmic);
         }
         let state = cx.new(|_cx| builder.default_value(value));
         if slider_log_scale_fallback(node, lo, hi) {
@@ -2159,7 +2172,11 @@ impl RootView {
                 .into_any_element()
             }
             "title-bar" => {
-                let mut bar = apply_style(TitleBar::new(), node, cx);
+                let mut bar = TitleBar::new();
+                if let Some(controls) = node.window_controls {
+                    bar = bar.window_controls(controls);
+                }
+                let mut bar = apply_style(bar, node, cx);
                 for child in self.render_children(node, path, window, cx) {
                     bar = bar.child(child);
                 }
@@ -2435,12 +2452,7 @@ impl RootView {
             .child(self.render_markdown_070(node, &key, cx))
             .into_any_element(),
             "sidebar" => self.render_sidebar(node, &key, cx),
-            "settings" => viewport_sized(
-                extra::build_settings(node, &key, &self.cmd_tx),
-                node,
-                360.0,
-                cx,
-            ),
+            "settings" => self.render_settings_120(node, &key, window, cx),
             "dock" => self.render_dock(node, &key, window, cx),
             "nav-stack" => self.render_nav_stack(node, &key, window, cx),
             "nav-page" => apply_style(v_flex(), node, cx)
@@ -2479,6 +2491,9 @@ impl RootView {
             "diff" | "speech-button" | "speech-waveform" | "speech-indicator" | "resize-handle" => {
                 self.render_release_090(node, path, &key, window, cx)
             }
+            kind if release_120::is_kind(kind) => {
+                self.render_release_120(node, path, &key, window, cx)
+            }
             kind if release_070::is_kind(kind) => {
                 self.render_release_070(node, path, &key, window, cx)
             }
@@ -2493,7 +2508,7 @@ impl RootView {
         let element = if !node.context_menu.is_empty()
             && !matches!(
                 node.kind.as_str(),
-                "input" | "textarea" | "editor" | "data-table"
+                "input" | "textarea" | "editor" | "data-table" | "tabs" | "tree"
             ) {
             let items = node.context_menu.clone();
             let menu_spec = node.clone();
@@ -2638,6 +2653,19 @@ impl RootView {
         if node.segmented {
             group = group.segmented();
         }
+        if node.single == Some(true) {
+            group = group.single();
+        }
+        if let Some(label) = node
+            .accessibility_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            group = group.accessibility_label(label.to_string());
+        }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            group = group.accessibility_id(aid.to_string());
+        }
         if let Some(callback_id) = node.on_change.clone() {
             let ids: Vec<String> = items.iter().map(Item::id_or_label).collect();
             let cmd_tx = self.cmd_tx.clone();
@@ -2720,6 +2748,15 @@ impl RootView {
         if node.reverse {
             slider = slider.reverse();
         }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            slider = slider.accessibility_id(aid.to_string());
+        }
+        if let Some(index) = node.tab_index.filter(|n| n.is_finite()) {
+            slider = slider.tab_index(index as isize);
+        }
+        if let Some(stop) = node.tab_stop {
+            slider = slider.tab_stop(stop);
+        }
         let mut inner = node.clone();
         inner.flex = None;
         inner.width = None;
@@ -2770,12 +2807,11 @@ impl RootView {
     }
 
     fn render_progress(&self, node: &Node, key: &str, cx: &App) -> AnyElement {
-        apply_style(
-            mapping::apply_progress_chrome(Progress::new(eid(key)), node),
-            node,
-            cx,
-        )
-        .into_any_element()
+        let mut progress = mapping::apply_progress_chrome(Progress::new(eid(key)), node);
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            progress = progress.accessibility_id(aid.to_string());
+        }
+        apply_style(progress, node, cx).into_any_element()
     }
 
     fn render_progress_circle(
@@ -2802,6 +2838,9 @@ impl RootView {
             .filter(|s| !s.is_empty())
         {
             circle = circle.accessibility_label(label.to_string());
+        }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            circle = circle.accessibility_id(aid.to_string());
         }
         apply_style(
             circle.children(self.render_children(node, path, window, cx)),
@@ -2947,6 +2986,10 @@ impl RootView {
     }
 
     fn render_kbd(&self, node: &Node, cx: &App) -> AnyElement {
+        if let Some(label) = node.label.clone().filter(|s| !s.is_empty()) {
+            return apply_style(mapping::apply_kbd_chrome(Kbd::label(label), node), node, cx)
+                .into_any_element();
+        }
         let text = node.text.clone().unwrap_or_default();
         match mapping::parse_keystroke(&text) {
             Some(stroke) => {
@@ -3033,7 +3076,7 @@ impl RootView {
         )
     }
 
-    fn render_tabs(&self, node: &Node, key: &str, cx: &App) -> AnyElement {
+    fn render_tabs(&self, node: &Node, key: &str, cx: &Context<Self>) -> AnyElement {
         let items = node.collection();
         let selected = node.string_value();
         let selected_index = selected
@@ -3070,6 +3113,48 @@ impl RootView {
         }
         if let Some(width) = node.max_width.filter(|n| n.is_finite() && *n > 0.0) {
             bar = bar.max_width(px(width));
+        }
+        if node.on_reorder.is_some() {
+            let ids: Vec<String> = items.iter().map(Item::id_or_label).collect();
+            let emit = Self::action_emitter(cx);
+            let owned = key.to_string();
+            bar = bar.on_reorder(move |from, to, _, cx| {
+                emit(
+                    overlay::QueuedAction::WidgetValue {
+                        key: owned.clone(),
+                        event: "reorder".into(),
+                        value: json!({
+                            "from": from,
+                            "to": to,
+                            "from-id": ids.get(from).cloned(),
+                            "to-id": ids.get(to).cloned(),
+                        }),
+                    },
+                    cx,
+                );
+            });
+        }
+        if !node.context_menu.is_empty() {
+            let menu_items = node.context_menu.clone();
+            let menu_spec = node.clone();
+            let menu_key = key.to_string();
+            let tab_ids: Vec<String> = items.iter().map(Item::id_or_label).collect();
+            let emit = Self::action_emitter(cx);
+            bar = bar.context_menu(move |ix, menu, window, cx| {
+                let mut prefix = Vec::new();
+                if let Some(id) = tab_ids.get(ix) {
+                    prefix.push(id.clone());
+                }
+                overlay::fill_popup_menu(
+                    overlay::configure_popup_menu(menu, &menu_spec),
+                    &menu_items,
+                    &menu_key,
+                    &prefix,
+                    emit.clone(),
+                    window,
+                    cx,
+                )
+            });
         }
         if let Some(callback_id) = node.on_change.clone() {
             let ids: Vec<String> = items.iter().map(Item::id_or_label).collect();
@@ -3251,8 +3336,14 @@ impl RootView {
     ) -> AnyElement {
         let size = mapping::parse_scale(node.control_size.as_deref());
         let mut table = Table::new().with_size(size);
+        if let Some(id) = node.id.as_deref().filter(|s| !s.is_empty()) {
+            table = table.id(SharedString::from(id.to_string()));
+        }
         if let Some(label) = extra::table_accessibility_label(node) {
             table = table.accessibility_label(label);
+        }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            table = table.accessibility_id(aid.to_string());
         }
         if table_has_primitive_children(node) {
             table = self.paint_table_sections(table, node, path, window, cx);
@@ -3528,6 +3619,12 @@ impl RootView {
 
     fn render_clipboard(&self, node: &Node, key: &str, cx: &App) -> AnyElement {
         let mut clip = Clipboard::new(eid(key)).value(node.text.clone().unwrap_or_default());
+        if let Some(label) = node.label.clone().filter(|s| !s.is_empty()) {
+            clip = clip.label(label);
+        }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            clip = clip.accessibility_id(aid.to_string());
+        }
         if let Some(tooltip) = mapping::kit_tooltip(node) {
             clip = clip.tooltip(tooltip.clone());
         }
@@ -4077,6 +4174,19 @@ impl RootView {
             action_bridge::apply_command_entries(KitCommand::new(&state), &node.items, key);
         command = command.searchable(node.searchable);
         command = command.filterable(node.filterable.unwrap_or(true));
+        if let Some(highlight) = node.highlight_matches {
+            command = command.highlight_matches(highlight);
+        }
+        if let Some(label) = node
+            .accessibility_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            command = command.aria_label(label.to_string());
+        }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            command = command.accessibility_id(aid.to_string());
+        }
         if let Some(bordered) = node.bordered {
             command = command.bordered(bordered);
         }
@@ -4272,10 +4382,14 @@ impl RootView {
         let fingerprint = rows::rows_fingerprint(node.collection());
         let searchable = node.searchable;
         let selectable = node.selectable.or(node.row_selectable).unwrap_or(true);
+        let multiple = node.multiple;
         let selected = node.string_value();
+        let selected_many = node.string_values();
         let collection_changed;
 
-        if let Some(slot) = self.lists.get_mut(key) {
+        if let Some(slot) = self.lists.get_mut(key)
+            && slot.multiple == multiple
+        {
             slot.on_change = node.on_change.clone();
             slot.on_confirm = node.on_confirm.clone();
             let state = slot.state.clone();
@@ -4305,7 +4419,17 @@ impl RootView {
                 );
             });
             state.update(cx, |list, _| list.delegate_mut().sync_rendering(node));
-            sync_list_selection(&state, selected.as_deref(), window, cx);
+            if multiple {
+                if let Some(slot) = self.lists.get_mut(key) {
+                    slot.suppress_select = true;
+                }
+                sync_list_multi_selection(&state, &selected_many, window, cx);
+                if let Some(slot) = self.lists.get_mut(key) {
+                    slot.suppress_select = false;
+                }
+            } else {
+                sync_list_selection(&state, selected.as_deref(), window, cx);
+            }
             return state;
         }
 
@@ -4315,6 +4439,7 @@ impl RootView {
             ListState::new(delegate, window, cx)
                 .searchable(searchable)
                 .selectable(selectable)
+                .multiple(multiple)
         });
         state.update(cx, |list, _| {
             list.delegate_mut().sync_chrome(
@@ -4326,26 +4451,74 @@ impl RootView {
                 true,
             );
         });
-        sync_list_selection(&state, selected.as_deref(), window, cx);
+        if multiple {
+            sync_list_multi_selection(&state, &selected_many, window, cx);
+        } else {
+            sync_list_selection(&state, selected.as_deref(), window, cx);
+        }
         let key_owned = key.to_string();
-        cx.subscribe(&state, move |this, _, event: &ListEvent, cx| match event {
-            ListEvent::Select(ix) => {
-                emit_list_change(this, &key_owned, *ix, cx);
-            }
-            ListEvent::Confirm(ix) => {
-                // 0.5.1: arrows emit Select only; mouse click and Enter emit
-                // Confirm only. Treat confirm as selection + activation in
-                // one batch so :on-change cannot rewire :on-confirm's id.
-                emit_list_activation(this, &key_owned, *ix, cx);
-            }
-            ListEvent::Cancel => {
-                if let Some(callback) = this.lists.get(&key_owned).and_then(|s| s.on_change.clone())
-                {
-                    this.emit_value(callback, Value::Null);
+        cx.subscribe(&state, move |this, _, event: &ListEvent, cx| {
+            let is_multiple = this.lists.get(&key_owned).is_some_and(|slot| slot.multiple);
+            match event {
+                ListEvent::Select(ix) => {
+                    if !is_multiple {
+                        emit_list_change(this, &key_owned, *ix, cx);
+                    }
+                }
+                ListEvent::Confirm(ix) => {
+                    // 0.5.1: arrows emit Select only; mouse click and Enter emit
+                    // Confirm only. Treat confirm as selection + activation in
+                    // one batch so :on-change cannot rewire :on-confirm's id.
+                    if is_multiple {
+                        if let Some(slot) = this.lists.get(&key_owned)
+                            && let Some(callback) = slot.on_confirm.clone()
+                            && let Some(id) = slot.state.read(cx).delegate().id_at(*ix)
+                        {
+                            this.emit_value(callback, json!(id));
+                        }
+                    } else {
+                        emit_list_activation(this, &key_owned, *ix, cx);
+                    }
+                }
+                ListEvent::Cancel => {
+                    if let Some(callback) =
+                        this.lists.get(&key_owned).and_then(|s| s.on_change.clone())
+                    {
+                        this.emit_value(
+                            callback,
+                            if is_multiple { json!([]) } else { Value::Null },
+                        );
+                    }
                 }
             }
         })
         .detach();
+        if multiple {
+            let selection_events = state.read(cx).selection_events().clone();
+            let key_sel = key.to_string();
+            cx.subscribe(
+                &selection_events,
+                move |this, _, _: &gpui_component::SelectionChange, cx| {
+                    let Some(slot) = this.lists.get(&key_sel) else {
+                        return;
+                    };
+                    if slot.suppress_select {
+                        return;
+                    }
+                    let Some(callback) = slot.on_change.clone() else {
+                        return;
+                    };
+                    let list = slot.state.read(cx);
+                    let ids: Vec<String> = list
+                        .selected_indices(cx)
+                        .into_iter()
+                        .filter_map(|ix| list.delegate().id_at(ix))
+                        .collect();
+                    this.emit_value(callback, json!(ids));
+                },
+            )
+            .detach();
+        }
         self.lists.insert(
             key.to_string(),
             ListSlot {
@@ -4353,6 +4526,8 @@ impl RootView {
                 fingerprint,
                 searchable,
                 selectable,
+                multiple,
+                suppress_select: false,
                 on_change: node.on_change.clone(),
                 on_confirm: node.on_confirm.clone(),
             },
@@ -4455,13 +4630,22 @@ impl RootView {
         let groups_fingerprint = rows::header_groups_fingerprint(&node.header_groups);
         let cell_selectable = node.cell_selectable.unwrap_or(false);
         let row_header = node.row_header.unwrap_or(true);
+        let multiple = node.multiple;
+        let multi_sort = node.multi_sort.unwrap_or(false);
+        let frozen_rows = node.frozen_rows.unwrap_or(0);
         let wanted = rows::table_selection_for_mode(node.value.as_ref(), cell_selectable);
+        let wanted_many = node.string_values();
 
-        if let Some(slot) = self.tables.get_mut(key) {
+        if let Some(slot) = self.tables.get_mut(key)
+            && slot.multiple == multiple
+            && slot.multi_sort == multi_sort
+        {
             slot.on_change = node.on_change.clone();
             slot.on_confirm = node.on_confirm.clone().or(node.on_double_click.clone());
             slot.on_export = node.on_export.clone();
             let state = slot.state.clone();
+            let frozen_changed = slot.frozen_rows != frozen_rows;
+            slot.frozen_rows = frozen_rows;
             let identity_changed = slot.column_identity_fingerprint != column_identity_fingerprint;
             let definition_changed =
                 slot.column_definition_fingerprint != column_definition_fingerprint;
@@ -4506,8 +4690,11 @@ impl RootView {
                     }
                 });
             }
-            state.update(cx, |table, _| {
+            state.update(cx, |table, cx| {
                 apply_table_state_flags(table, node);
+                if frozen_changed {
+                    table.set_frozen_rows(frozen_rows, cx);
+                }
                 table.delegate_mut().sync_chrome(
                     rows::TableChrome::new(
                         node.loading,
@@ -4520,7 +4707,11 @@ impl RootView {
                     rows_changed || identity_changed || definition_changed,
                 );
             });
-            self.sync_table_selection(key, &state, &wanted, cx);
+            if multiple {
+                self.sync_table_multi_selection(key, &state, &wanted_many, cx);
+            } else {
+                self.sync_table_selection(key, &state, &wanted, cx);
+            }
             self.flush_table_export(key, node, &state, cx);
             return state;
         }
@@ -4531,7 +4722,12 @@ impl RootView {
         let state = cx.new(|cx| {
             let mut table = TableState::new(delegate, window, cx)
                 .cell_selectable(cell_selectable)
-                .row_header(row_header);
+                .row_header(row_header)
+                .multiple(multiple)
+                .multi_sort(multi_sort);
+            if frozen_rows > 0 {
+                table = table.frozen_rows(frozen_rows);
+            }
             apply_table_state_flags(&mut table, node);
             table.delegate_mut().sync_chrome(
                 rows::TableChrome::new(
@@ -4548,7 +4744,11 @@ impl RootView {
         });
         // Subscribe after the first programmatic select so SelectRow from
         // `set_selected_row` has no listener yet. Reuse uses suppress_select.
-        self.sync_table_selection(key, &state, &wanted, cx);
+        if multiple {
+            self.sync_table_multi_selection(key, &state, &wanted_many, cx);
+        } else {
+            self.sync_table_selection(key, &state, &wanted, cx);
+        }
         let key_owned = key.to_string();
         cx.subscribe_in(
             &state,
@@ -4557,8 +4757,15 @@ impl RootView {
                 if let Some(mode) = rows::table_selection_mode_from_kit_event(event) {
                     table.read(cx).delegate().set_selection_mode(mode);
                 }
+                let is_multiple = this
+                    .tables
+                    .get(&key_owned)
+                    .is_some_and(|slot| slot.multiple);
                 match event {
                     TableEvent::SelectRow(ix) => {
+                        if is_multiple {
+                            return;
+                        }
                         let suppress = this
                             .tables
                             .get(&key_owned)
@@ -4577,6 +4784,9 @@ impl RootView {
                         });
                     }
                     TableEvent::SelectCell(row, col) => {
+                        if is_multiple {
+                            return;
+                        }
                         let suppress = this
                             .tables
                             .get(&key_owned)
@@ -4595,17 +4805,19 @@ impl RootView {
                         });
                     }
                     TableEvent::DoubleClickedRow(ix) => {
-                        let include_change = this
-                            .tables
-                            .get_mut(&key_owned)
-                            .is_some_and(|s| s.coalesce.on_double_clicked_row(*ix));
+                        let include_change = !is_multiple
+                            && this
+                                .tables
+                                .get_mut(&key_owned)
+                                .is_some_and(|s| s.coalesce.on_double_clicked_row(*ix));
                         emit_table_row_activation(this, &key_owned, *ix, include_change, cx);
                     }
                     TableEvent::DoubleClickedCell(row, col) => {
-                        let include_change = this
-                            .tables
-                            .get_mut(&key_owned)
-                            .is_some_and(|s| s.coalesce.on_double_clicked_cell(*row, *col));
+                        let include_change = !is_multiple
+                            && this
+                                .tables
+                                .get_mut(&key_owned)
+                                .is_some_and(|s| s.coalesce.on_double_clicked_cell(*row, *col));
                         emit_table_cell_activation(
                             this,
                             &key_owned,
@@ -4625,6 +4837,32 @@ impl RootView {
             },
         )
         .detach();
+        if multiple {
+            let selection_events = state.read(cx).selection_events().clone();
+            let key_sel = key.to_string();
+            cx.subscribe(
+                &selection_events,
+                move |this, _, _: &gpui_component::SelectionChange, cx| {
+                    let Some(slot) = this.tables.get(&key_sel) else {
+                        return;
+                    };
+                    if slot.suppress_select {
+                        return;
+                    }
+                    let Some(callback) = slot.on_change.clone() else {
+                        return;
+                    };
+                    let table = slot.state.read(cx);
+                    let ids: Vec<String> = table
+                        .selected_rows(cx)
+                        .into_iter()
+                        .filter_map(|ix| table.delegate().id_at(ix))
+                        .collect();
+                    this.emit_value(callback, json!(ids));
+                },
+            )
+            .detach();
+        }
         self.tables.insert(
             key.to_string(),
             TableSlot {
@@ -4633,6 +4871,9 @@ impl RootView {
                 column_definition_fingerprint,
                 row_fingerprint,
                 groups_fingerprint,
+                multiple,
+                multi_sort,
+                frozen_rows,
                 on_change: node.on_change.clone(),
                 on_confirm: node.on_confirm.clone().or(node.on_double_click.clone()),
                 on_export: node.on_export.clone(),
@@ -4643,6 +4884,35 @@ impl RootView {
         );
         self.flush_table_export(key, node, &state, cx);
         state
+    }
+
+    fn sync_table_multi_selection(
+        &mut self,
+        key: &str,
+        state: &Entity<TableState<RowTableDelegate>>,
+        wanted_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let indices: Vec<usize> = {
+            let table = state.read(cx);
+            wanted_ids
+                .iter()
+                .filter_map(|id| table.delegate().index_of(id))
+                .collect()
+        };
+        let current = state.read(cx).selected_rows(cx);
+        if current == indices {
+            return;
+        }
+        if let Some(slot) = self.tables.get_mut(key) {
+            slot.suppress_select = true;
+        }
+        state.update(cx, |table, cx| {
+            table.set_selected_rows(indices, cx);
+        });
+        if let Some(slot) = self.tables.get_mut(key) {
+            slot.suppress_select = false;
+        }
     }
 
     fn sync_table_selection(
@@ -4788,6 +5058,7 @@ impl RootView {
     ) -> AnyElement {
         let state = self.tree_slot(key, node, window, cx);
         let on_change = node.on_change.clone();
+        let multiple = node.multiple;
         let cmd_tx = self.cmd_tx.clone();
         fn content_map(items: &[Item], result: &mut HashMap<String, Box<Node>>) {
             for item in items {
@@ -4799,12 +5070,12 @@ impl RootView {
         }
         let mut contents = HashMap::new();
         content_map(node.collection(), &mut contents);
-        let view = tree(&state, move |ix, entry, selected, _, _| {
+        let mut view = tree(&state, move |ix, entry, selected, _, _| {
             let id = entry.item().id.to_string();
             let label = entry.item().label.clone();
             let cmd_tx = cmd_tx.clone();
             let on_change = on_change.clone();
-            gpui_component::list::ListItem::new(ix)
+            let mut row = gpui_component::list::ListItem::new(ix)
                 .selected(selected)
                 .child(
                     div().pl(px(16. * entry.depth() as f32)).child(
@@ -4813,8 +5084,9 @@ impl RootView {
                             .map(|node| protocol::Content::Node(node.clone()).into_any_element())
                             .unwrap_or_else(|| label.into_any_element()),
                     ),
-                )
-                .on_click(move |_, _, _| {
+                );
+            if !multiple {
+                row = row.on_click(move |_, _, _| {
                     if let Some(callback_id) = on_change.clone() {
                         let _ = cmd_tx.send(Cmd::Callback {
                             id: callback_id,
@@ -4822,8 +5094,28 @@ impl RootView {
                             seq: None,
                         });
                     }
-                })
+                });
+            }
+            row
         });
+        if !node.context_menu.is_empty() {
+            let menu_items = node.context_menu.clone();
+            let menu_spec = node.clone();
+            let menu_key = key.to_string();
+            let emit = Self::action_emitter(cx);
+            view = view.context_menu(move |_ix, entry, menu, window, cx| {
+                let prefix = vec![entry.item().id.to_string()];
+                overlay::fill_popup_menu(
+                    overlay::configure_popup_menu(menu, &menu_spec),
+                    &menu_items,
+                    &menu_key,
+                    &prefix,
+                    emit.clone(),
+                    window,
+                    cx,
+                )
+            });
+        }
         viewport_sized(view, node, 200.0, cx)
     }
 
@@ -4837,9 +5129,15 @@ impl RootView {
         self.used_trees.insert(key.to_string());
         let fingerprint = rows::rows_fingerprint(node.collection());
         let items = rows::tree_items_from_protocol(node.collection());
+        let multiple = node.multiple;
         let selected = node.string_value();
+        let selected_many = node.string_values();
 
-        if self.trees.contains_key(key) {
+        if self
+            .trees
+            .get(key)
+            .is_some_and(|slot| slot.multiple == multiple)
+        {
             let (state, live, refresh) = {
                 let slot = self.trees.get_mut(key).unwrap();
                 slot.on_change = node.on_change.clone();
@@ -4856,18 +5154,60 @@ impl RootView {
                     tree.set_items(next, cx);
                 });
             }
-            sync_tree_selection(&state, &live, selected.as_deref(), cx);
+            if multiple {
+                if let Some(slot) = self.trees.get_mut(key) {
+                    slot.suppress_select = true;
+                }
+                sync_tree_multi_selection(&state, &live, &selected_many, cx);
+                if let Some(slot) = self.trees.get_mut(key) {
+                    slot.suppress_select = false;
+                }
+            } else {
+                sync_tree_selection(&state, &live, selected.as_deref(), cx);
+            }
             return state;
         }
 
-        let state = cx.new(|cx| TreeState::new(cx).items(items.clone()));
-        sync_tree_selection(&state, &items, selected.as_deref(), cx);
+        let state = cx.new(|cx| TreeState::new(cx).multiple(multiple).items(items.clone()));
+        if multiple {
+            sync_tree_multi_selection(&state, &items, &selected_many, cx);
+        } else {
+            sync_tree_selection(&state, &items, selected.as_deref(), cx);
+        }
+        if multiple {
+            let selection_events = state.read(cx).selection_events().clone();
+            let key_sel = key.to_string();
+            cx.subscribe(
+                &selection_events,
+                move |this, _, _: &gpui_component::SelectionChange, cx| {
+                    let Some(slot) = this.trees.get(&key_sel) else {
+                        return;
+                    };
+                    if slot.suppress_select {
+                        return;
+                    }
+                    let Some(callback) = slot.on_change.clone() else {
+                        return;
+                    };
+                    let tree = slot.state.read(cx);
+                    let ids: Vec<String> = tree
+                        .selected_indices()
+                        .into_iter()
+                        .filter_map(|ix| tree.entry(ix).map(|e| e.item().id.to_string()))
+                        .collect();
+                    this.emit_value(callback, json!(ids));
+                },
+            )
+            .detach();
+        }
         self.trees.insert(
             key.to_string(),
             TreeSlot {
                 state: state.clone(),
                 items,
                 fingerprint,
+                multiple,
+                suppress_select: false,
                 on_change: node.on_change.clone(),
             },
         );
@@ -5176,6 +5516,16 @@ impl RootView {
         note = note
             .id1::<CljNotification>(SharedString::from(key.clone()))
             .autohide(overlay::notification_autohide(&spec.node));
+        if let Some(closable) = spec.node.closable {
+            note = note.closable(closable);
+        }
+        if let Some(ms) = spec.node.timeout_ms {
+            note = note.timeout(if ms == 0 {
+                None
+            } else {
+                Some(Duration::from_millis(ms))
+            });
+        }
         if let Some(content) = spec.node.content.clone() {
             let path = format!("{key}-content");
             note = note
@@ -5464,12 +5814,18 @@ impl RootView {
             if let Some(label) = &node.accessibility_label {
                 field = field.accessibility_label(label.clone());
             }
+            if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+                field = field.accessibility_id(aid.to_string());
+            }
             if let Some(colors) = mapping::featured_colors(node) {
                 field = field.featured_colors(colors);
             }
             return apply_style(field, node, cx).into_any_element();
         }
         let mut picker = ColorPicker::new(&state);
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            picker = picker.accessibility_id(aid.to_string());
+        }
         if let Some(label) = node.text.clone().or(node.title.clone()) {
             picker = picker.label(label);
         }
@@ -5616,6 +5972,16 @@ impl RootView {
         if let Some(enabled) = node.focus_ring {
             picker = picker.focus_ring(enabled);
         }
+        if let Some(label) = node
+            .accessibility_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            picker = picker.accessibility_label(label.to_string());
+        }
+        if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+            picker = picker.accessibility_id(aid.to_string());
+        }
         apply_style(
             picker.with_size(mapping::parse_scale(node.control_size.as_deref())),
             node,
@@ -5636,13 +6002,14 @@ impl RootView {
         let first_day = mapping::parse_first_day_of_week(node.first_day_of_week.as_ref());
         let wanted = release_070::date_time_value(node, range);
         let config = format!(
-            "{:?}/{:?}/{:?}/{:?}/{:?}/{:?}",
+            "{:?}/{:?}/{:?}/{:?}/{:?}/{:?}/{:?}",
             node.date_format,
             node.year_range,
             node.disabled_dates,
             node.time_precision,
             node.hour_cycle,
-            node.default_time
+            node.default_time,
+            node.time_zone
         );
         if let Some(slot) = self.dates.get_mut(key) {
             slot.on_change = node.on_change.clone();
@@ -5692,6 +6059,9 @@ impl RootView {
             }
             if let Some([min, max]) = node.year_range {
                 picker.set_year_range((min, max), cx);
+            }
+            if let Some(tz) = release_120::parse_time_zone(node.time_zone.as_deref()) {
+                picker = picker.time_zone(tz);
             }
             picker
         });
@@ -6206,7 +6576,23 @@ impl RootView {
                     slot.sync_count += 1;
                 }
             } else {
-                let state = cx.new(|cx| MessageScrollerState::new(children.len(), cx));
+                let state = cx.new(|cx| {
+                    let mut s = MessageScrollerState::new(children.len(), cx);
+                    if let Some(h) = node
+                        .uniform_item_height
+                        .filter(|h| h.is_finite() && *h > 0.0)
+                    {
+                        s = s.with_uniform_item_height(px(h));
+                    }
+                    if let Some(align) = node.alignment.as_deref() {
+                        s = s.with_alignment(if align.eq_ignore_ascii_case("top") {
+                            gpui::ListAlignment::Top
+                        } else {
+                            gpui::ListAlignment::Bottom
+                        });
+                    }
+                    s
+                });
                 let observe = cx.observe(&state, |_, _, cx| cx.notify());
                 self.scrollers.insert(
                     key.to_string(),
@@ -6580,7 +6966,13 @@ impl RootView {
                 slot.layout = node.dock_layout.clone();
             }
             if layout_changed || slot.options != node.dock_options {
-                sync_dock_options(&slot.area, node.dock_options.as_ref(), window, cx);
+                sync_dock_options(
+                    &slot.area,
+                    &slot.skin,
+                    node.dock_options.as_ref(),
+                    window,
+                    cx,
+                );
                 slot.options = node.dock_options.clone();
             }
             return viewport_sized(slot.area.clone(), node, 360.0, cx);
@@ -6661,7 +7053,7 @@ impl RootView {
         if let Some(layout) = &node.dock_layout {
             load_dock_layout(&area, &panels, layout, window, cx);
         }
-        sync_dock_options(&area, node.dock_options.as_ref(), window, cx);
+        sync_dock_options(&area, &skin, node.dock_options.as_ref(), window, cx);
         let emit = Self::action_emitter(cx);
         let dock_key = key.to_string();
         cx.subscribe(&area, move |this, area, event, cx| {
@@ -7194,6 +7586,7 @@ impl Render for RootView {
             &self.used_inputs,
             &self.used_textareas,
         );
+        self.release_120.prune(&self.mounted_widgets);
         self.text_070.prune(
             &self.mounted_widgets,
             &self.used_inputs,
@@ -7742,6 +8135,15 @@ where
     {
         select = select.accessibility_label(label.to_string());
     }
+    if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+        select = select.accessibility_id(aid.to_string());
+    }
+    if let Some(highlight) = node.highlight_matches {
+        select = select.highlight_matches(highlight);
+    }
+    if let Some(variable) = node.variable_item_height {
+        select = select.variable_item_height(variable);
+    }
     if let Some(empty) = node.empty.clone().filter(|s| !s.is_empty()) {
         select = select.empty(move |_, _| empty.clone());
     }
@@ -7896,6 +8298,12 @@ where
     }
     if let Some(empty) = node.empty.clone().filter(|s| !s.is_empty()) {
         combo = combo.empty(move |_, _| empty.clone());
+    }
+    if let Some(highlight) = node.highlight_matches {
+        combo = combo.highlight_matches(highlight);
+    }
+    if let Some(variable) = node.variable_item_height {
+        combo = combo.variable_item_height(variable);
     }
     apply_style(combo, node, cx).into_any_element()
 }
@@ -8593,6 +9001,27 @@ fn emit_table_cell_activation(
     );
 }
 
+fn sync_list_multi_selection(
+    state: &Entity<ListState<RowListDelegate>>,
+    selected_ids: &[String],
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) {
+    let wanted: Vec<IndexPath> = {
+        let list = state.read(cx);
+        selected_ids
+            .iter()
+            .filter_map(|id| list.delegate().index_of(id))
+            .collect()
+    };
+    let current = state.read(cx).selected_indices(cx);
+    if current != wanted {
+        state.update(cx, |list, cx| {
+            list.set_selected_indices(wanted, window, cx);
+        });
+    }
+}
+
 fn sync_list_selection(
     state: &Entity<ListState<RowListDelegate>>,
     selected: Option<&str>,
@@ -8616,6 +9045,24 @@ fn sync_list_selection(
             list.set_selected_index(None, window, cx);
         }),
         SelectionSync::Keep => {}
+    }
+}
+
+fn sync_tree_multi_selection(
+    state: &Entity<TreeState>,
+    items: &[TreeItem],
+    selected_ids: &[String],
+    cx: &mut Context<RootView>,
+) {
+    let wanted: Vec<usize> = selected_ids
+        .iter()
+        .filter_map(|id| rows::tree_visible_index(items, id))
+        .collect();
+    let current = state.read(cx).selected_indices();
+    if current != wanted {
+        state.update(cx, |tree, cx| {
+            tree.set_selected_indices(wanted, cx);
+        });
     }
 }
 
@@ -8935,14 +9382,6 @@ fn with_theme_apply<R>(applied: &ThemeApply, cx: &mut App, f: impl FnOnce(&mut A
     result
 }
 
-impl IntoElement for ThemeScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ThemeScope {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -8999,16 +9438,54 @@ impl Element for ThemeScope {
 
 fn sync_dock_options(
     area: &Entity<DockArea>,
+    skin: &DockSkin,
     options: Option<&Value>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if let Some(opts) = options {
+        if let Some(variant) = opts.get("tab-variant").and_then(Value::as_str) {
+            skin.set_tab_variant(mapping::parse_tab_variant(Some(variant)), cx);
+        }
+        if let Some(visible) = opts
+            .get("collapsed-tab-bar-visible")
+            .and_then(Value::as_bool)
+        {
+            skin.set_collapsed_tab_bar_visible(visible, cx);
+        }
+        if let Some(visible) = opts
+            .get("split-divider-line-visible")
+            .and_then(Value::as_bool)
+        {
+            skin.set_split_divider_line_visible(visible, cx);
+        }
+    }
     area.update(cx, |area, cx| {
         let locked = options
             .and_then(|o| o.get("locked"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         area.set_locked(locked, window, cx);
+        if let Some(spans) = options
+            .and_then(|o| o.get("bottom-dock-spans-sides"))
+            .and_then(Value::as_bool)
+        {
+            area.set_bottom_dock_spans_sides(spans, cx);
+        }
+        if let Some(emptiable) = options
+            .and_then(|o| o.get("center-emptiable"))
+            .and_then(Value::as_bool)
+        {
+            area.set_center_emptiable(emptiable, window, cx);
+        }
+        if let Some(min_size) = options
+            .and_then(|o| o.get("center-min-size"))
+            .and_then(Value::as_array)
+            && min_size.len() >= 2
+            && let (Some(w), Some(h)) = (min_size[0].as_f64(), min_size[1].as_f64())
+        {
+            area.set_center_min_size(size(px(w as f32), px(h as f32)), cx);
+        }
         for (name, placement) in [
             ("left", DockPlacement::Left),
             ("right", DockPlacement::Right),
@@ -9205,7 +9682,7 @@ pub fn open_window(
     gpui_kit::open_window(
         initial_window_options(&initial_events, bounds),
         cx,
-        |window, cx| {
+        move |window, cx| {
             let view = cx.new(|cx| {
                 RootView::new_with_initial_events(
                     nrepl_port,
@@ -9229,7 +9706,7 @@ pub fn open_window(
             view
         },
     )
-    .unwrap();
+    .detach_and_log_err(cx);
     cx.activate(true);
 }
 

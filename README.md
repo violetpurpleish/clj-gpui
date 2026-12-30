@@ -8,9 +8,9 @@ This is not a Clojure-like language, a Lisp-inspired DSL, or a toy interpreter. 
 
 There is no Clojars release yet. Depend on this repo with `:local/root` or a git SHA. GitHub Actions runs `./scripts/ci.sh` on Ubuntu and macOS (Rust unit plus production-renderer interaction tests, strict Clippy, Clojure and ClojureScript tests, cljfmt, and windowless socket protocol tests for both runtimes). macOS additionally runs the explicit offscreen Metal pixel target.
 
-The host uses GPUI Kit 0.9.0 and GPUI 0.3.11. See the [migration notes](docs/gpui-kit-0.9.0-migration.md) for compatibility and validation details.
+The host uses GPUI Kit 1.2.0 and official GPUI 0.3.0. See the [migration notes](docs/gpui-kit-1.2.0-migration.md) for compatibility and validation details.
 
-New in 0.9: `ui/color-select`, `ui/diff`, speech widgets, `ui/resize-handle`, caret themes, input edit events, and editor gutter/overview decorations. The [migration guide](docs/gpui-kit-0.9.0-migration.md) covers the changes since 0.7, new options, and platform requirements.
+New in 1.2: `ui/grid-layout` & `ui/grid-drag-handle`, `ui/radial-bar-chart`, `ui/scatter-chart`, `ui/live-region`, multi-selection for `data-table`/`list`/`tree`, drag-reorderable `ui/tabs`, searchable `ui/settings` with sections, root window globals (`:layout-direction`, `:reduce-motion`, `:popups-beyond-window`), and `:accessibility-id` across controls. The [migration guide](docs/gpui-kit-1.2.0-migration.md) covers all changes since 0.9.
 
 `ui/window` supports optional [`:on-missing-glyphs` font diagnostics](docs/font-diagnostics.md). Delivery depends on the native text backend; the linked guide records the platform support audit.
 

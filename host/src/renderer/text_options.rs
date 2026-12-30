@@ -11,7 +11,8 @@ fn options(node: &Node, entity: EntityId) -> Value {
         "tab-size":node.tab_size,"hard-tabs":node.hard_tabs,
         "wrapping-indent":node.wrapping_indent,"auto-grow":node.auto_grow,"rows":node.rows,
         "scroll-beyond-last-line":node.scroll_beyond_last_line,
-        "cursor-surrounding-lines":node.cursor_surrounding_lines})
+        "cursor-surrounding-lines":node.cursor_surrounding_lines,
+        "match-brackets":node.match_brackets})
 }
 
 fn common_options<M: MultiLineMode>(
@@ -131,6 +132,9 @@ impl RootView {
                 state.set_folding(node.folding.unwrap_or(true), window, cx);
                 state.set_line_number(node.line_number.unwrap_or(true), window, cx);
                 state.set_indent_guides(node.indent_guides.unwrap_or(true), window, cx);
+                if let Some(match_brackets) = node.match_brackets {
+                    state.set_match_brackets(match_brackets, window, cx);
+                }
             });
             self.parity.text_options.insert(key.into(), config);
         }

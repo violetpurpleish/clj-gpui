@@ -3541,7 +3541,7 @@ async fn kit_070_time_and_questionnaire_keep_native_state_and_live_callbacks(
     let questionnaire = view.read_with(cx, |v, _| v.test_questionnaire_state("survey").unwrap());
     let date = view.read_with(cx, |v, _| v.test_date_state("appointment").unwrap());
     assert_eq!(
-        time.read_with(cx, |s, _| s.time().format("%H:%M:%S").to_string()),
+        time.read_with(cx, |s, _| s.time().strftime("%H:%M:%S").to_string()),
         "14:35:22"
     );
     assert_eq!(
@@ -4109,4 +4109,309 @@ async fn kit_090_multiline_edits_share_the_value_callback_batch(cx: &mut TestApp
             "disabling edit events restores the existing Change path for {kind}"
         );
     }
+}
+
+#[gpui_kit::test]
+async fn kit_120_grid_layout_retains_state_and_emits_change_and_select(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (event_tx, event_rx) = async_channel::unbounded();
+    let handle = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+        let view = cx.new(|cx| RootView::new(7331, cmd_tx, event_rx, window, cx));
+        Root::new(view, window, cx)
+    });
+    let mut tree: Node = serde_json::from_value(json!({
+        "type": "window",
+        "chrome": "app",
+        "children": [{
+            "type": "grid-layout",
+            "id": "board",
+            "columns": 12,
+            "row-height": 48,
+            "compaction": "vertical",
+            "draggable": true,
+            "resizable": true,
+            "accessibility-id": "dashboard-grid",
+            "on-change": "grid-change",
+            "on-select": "grid-select",
+            "items": [
+                {
+                    "id": "metrics",
+                    "col": 0, "row": 0, "col-span": 6, "row-span": 2,
+                    "drag-handle-only": true,
+                    "content": {
+                        "type": "vstack",
+                        "children": [
+                            {"type": "grid-drag-handle", "text": "Drag Metrics"},
+                            {"type": "button", "id": "metrics-btn", "text": "Refresh", "on-click": "refresh"}
+                        ]
+                    }
+                },
+                {
+                    "id": "logs",
+                    "col": 6, "row": 0, "col-span": 6, "row-span": 2,
+                    "content": {"type": "label", "text": "Recent logs"}
+                }
+            ]
+        }]
+    }))
+    .unwrap();
+    event_tx
+        .send(HostEvent::tree(tree.clone(), None, vec![]))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    let view = production_view(handle, cx);
+    let grid = view.read_with(cx, |v, _| v.test_grid_state("board").unwrap());
+    assert_eq!(grid.read_with(cx, |s, _| s.areas().len()), 2);
+    assert!(callback_pairs(&drain(&cmd_rx)).is_empty());
+
+    // Moving an item natively emits on-change with updated areas.
+    cx.update(|cx| {
+        grid.update(cx, |s, cx| {
+            assert!(s.move_item("metrics", 2, 1, cx));
+        });
+    });
+    settle_root(handle, cx);
+    let moved_cmds = drain(&cmd_rx);
+    let moved = callback_pairs(&moved_cmds);
+    assert!(
+        moved.iter().any(|(id, value)| {
+            id == "grid-change"
+                && value
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|arr| arr.len() == 2)
+        }),
+        "expected grid-change callback: {moved:?}"
+    );
+
+    // Controlled update preserves the same GridLayoutState entity and is silent.
+    tree.children[0].items[0].col = Some(2);
+    tree.children[0].items[0].row = Some(1);
+    tree.children[0].value = Some(json!("logs"));
+    event_tx
+        .send(HostEvent::tree(
+            tree,
+            callback_sequence(&moved_cmds),
+            vec![],
+        ))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    let grid_after = view.read_with(cx, |v, _| v.test_grid_state("board").unwrap());
+    assert_eq!(grid.entity_id(), grid_after.entity_id());
+    assert_eq!(
+        grid_after.read_with(cx, |s, _| s.selected_item().map(|id| id.to_string())),
+        Some("logs".into())
+    );
+    assert!(callback_pairs(&drain(&cmd_rx)).is_empty());
+
+    // Nested button inside a grid item fires its live callback.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("metrics-btn", cx);
+    })
+    .unwrap();
+    settle_root(handle, cx);
+    assert_eq!(
+        callback_pairs(&drain(&cmd_rx)),
+        vec![("refresh".into(), None)]
+    );
+}
+
+#[gpui_kit::test]
+async fn kit_120_new_charts_live_region_and_settings_state(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (event_tx, event_rx) = async_channel::unbounded();
+    let handle = cx.open_window(size(px(900.), px(700.)), |window, cx| {
+        let view = cx.new(|cx| RootView::new(7331, cmd_tx, event_rx, window, cx));
+        Root::new(view, window, cx)
+    });
+    let mut tree: Node = serde_json::from_value(json!({
+        "type": "window",
+        "chrome": "app",
+        "children": [
+            {"type": "live-region", "id": "status", "text": "Saved 3 files", "assertive": true},
+            {"type": "kbd", "label": "⌘K"},
+            {"type": "checkbox", "id": "tri", "checked": false, "indeterminate": true, "text": "Partial"},
+            {"type": "toggle-group", "id": "mode", "single": true, "accessibility-id": "mode-group",
+             "items": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
+            {"type": "clipboard", "id": "copy", "text": "hello", "label": "Copy", "accessibility-id": "copy-btn"},
+            {"type": "number-input", "id": "qty", "value": 5, "stepper": false, "accessibility-id": "qty-input"},
+            {"type": "switch", "id": "sw", "checked": true, "label-side": "left", "text": "Enabled", "accessibility-id": "sw-ctrl"},
+            {"type": "chart", "id": "radial", "variant": "radial-bar", "height": 140,
+             "max": 100, "track": true, "appear": false, "accessibility-label": "Progress rings",
+             "items": [{"id": "cpu", "label": "CPU", "value": 72, "color": "#3b82f6"},
+                       {"id": "mem", "label": "Mem", "value": 54, "color": "#10b981"}]},
+            {"type": "chart", "id": "scatter", "variant": "scatter", "height": 140,
+             "x-domain": [0, 100], "y-domain": [0, 100], "y-axis": true, "appear": false,
+             "accessibility-label": "Latency scatter",
+             "series": [{"id": "p50", "label": "p50", "fill": "#3b82f6"}],
+             "items": [{"id": "p1", "label": "A", "x": 10, "value": 25},
+                       {"id": "p2", "label": "B", "x": 60, "value": 78}]},
+            {"type": "settings", "id": "prefs", "height": 220, "searchable": true, "query": "auto",
+             "items": [
+                 {"id": "general", "label": "General", "section": "App",
+                  "items": [{"id": "autosave", "label": "Auto Save", "variant": "switch", "checked": true}]},
+                 {"id": "theme", "label": "Theme", "section": "Appearance",
+                  "items": [{"id": "font", "label": "Font", "variant": "input", "value": "Inter"}]}
+             ]}
+        ]
+    }))
+    .unwrap();
+    event_tx
+        .send(HostEvent::tree(tree.clone(), None, vec![]))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    let view = production_view(handle, cx);
+    let settings = view.read_with(cx, |v, _| v.test_settings_state("prefs").unwrap());
+    assert_eq!(
+        settings.read_with(cx, |s, cx| s.query(cx).to_string()),
+        "auto"
+    );
+    assert!(callback_pairs(&drain(&cmd_rx)).is_empty());
+
+    // Updating query keeps the same retained SettingsState entity.
+    tree.children[9].query = Some("font".into());
+    event_tx
+        .send(HostEvent::tree(tree, None, vec![]))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    let settings_after = view.read_with(cx, |v, _| v.test_settings_state("prefs").unwrap());
+    assert_eq!(settings.entity_id(), settings_after.entity_id());
+    assert_eq!(
+        settings_after.read_with(cx, |s, cx| s.query(cx).to_string()),
+        "font"
+    );
+}
+
+#[gpui_kit::test]
+async fn kit_120_multi_selection_and_window_globals(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (event_tx, event_rx) = async_channel::unbounded();
+    let handle = cx.open_window(size(px(800.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| RootView::new(7331, cmd_tx, event_rx, window, cx));
+        Root::new(view, window, cx)
+    });
+    let mut tree: Node = serde_json::from_value(json!({
+        "type": "window",
+        "chrome": "app",
+        "layout-direction": "rtl",
+        "reduce-motion": "reduce",
+        "popups-beyond-window": false,
+        "children": [
+            {
+                "type": "data-table",
+                "id": "tbl",
+                "height": 180,
+                "multiple": true,
+                "multi-sort": true,
+                "frozen-rows": 1,
+                "scrollbar-mode": "always",
+                "accessibility-id": "multi-table",
+                "value": ["r1", "r3"],
+                "on-change": "tbl-change",
+                "options": [
+                    {"id": "name", "label": "Name", "fixed": "left", "sort": "default"},
+                    {"id": "status", "label": "Status", "fixed": "right"}
+                ],
+                "items": [
+                    {"id": "r1", "cells": ["Alpha", "OK"]},
+                    {"id": "r2", "cells": ["Beta", "Pending"]},
+                    {"id": "r3", "cells": ["Gamma", "Done"]}
+                ]
+            },
+            {
+                "type": "list",
+                "id": "lst",
+                "height": 140,
+                "multiple": true,
+                "value": ["a", "c"],
+                "on-change": "lst-change",
+                "items": [
+                    {"id": "a", "label": "One"},
+                    {"id": "b", "label": "Two"},
+                    {"id": "c", "label": "Three"}
+                ]
+            },
+            {
+                "type": "tree",
+                "id": "tr",
+                "height": 140,
+                "multiple": true,
+                "value": ["n1", "n2"],
+                "on-change": "tr-change",
+                "items": [
+                    {"id": "n1", "label": "Root A"},
+                    {"id": "n2", "label": "Root B"}
+                ]
+            }
+        ]
+    }))
+    .unwrap();
+    event_tx
+        .send(HostEvent::tree(tree.clone(), None, vec![]))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    cx.update(|cx| {
+        assert_eq!(
+            gpui_kit::base::LayoutDirection::global(cx),
+            gpui_kit::base::LayoutDirection::Rtl
+        );
+        assert!(cx.reduce_motion());
+        assert!(!gpui_kit::base::popups_beyond_window(cx));
+    });
+    let view = production_view(handle, cx);
+    let table = view.read_with(cx, |v, _| v.test_table_entity("tbl").unwrap());
+    let list = view.read_with(cx, |v, _| v.test_list_entity("lst").unwrap());
+    let tree_state = view.read_with(cx, |v, _| v.test_tree_entity("tr").unwrap());
+    assert_eq!(table.read_with(cx, |t, cx| t.selected_rows(cx)), vec![0, 2]);
+    assert_eq!(table.read_with(cx, |t, cx| t.frozen_row_count(cx)), 1);
+    assert_eq!(list.read_with(cx, |l, cx| l.selected_indices(cx).len()), 2);
+    assert_eq!(
+        tree_state.read_with(cx, |t, _| t.selected_indices()),
+        vec![0, 1]
+    );
+    assert!(
+        callback_pairs(&drain(&cmd_rx)).is_empty(),
+        "initial controlled multi-selection must not echo"
+    );
+
+    // Native multi-selection updates emit full ID vectors.
+    cx.update(|cx| {
+        table.update(cx, |t, cx| t.set_selected_rows([1, 2], cx));
+        tree_state.update(cx, |t, cx| t.set_selected_indices([1], cx));
+    });
+    settle_root(handle, cx);
+    let events = callback_pairs(&drain(&cmd_rx));
+    assert!(
+        events.contains(&("tbl-change".into(), Some(json!(["r2", "r3"])))),
+        "expected table multi-select callback: {events:?}"
+    );
+    assert!(
+        events.contains(&("tr-change".into(), Some(json!(["n2"])))),
+        "expected tree multi-select callback: {events:?}"
+    );
+
+    // Omitting root globals restores defaults.
+    tree.layout_direction = None;
+    tree.reduce_motion = None;
+    tree.popups_beyond_window = None;
+    event_tx
+        .send(HostEvent::tree(tree, None, vec![]))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    cx.update(|cx| {
+        assert_eq!(
+            gpui_kit::base::LayoutDirection::global(cx),
+            gpui_kit::base::LayoutDirection::Ltr
+        );
+        assert!(gpui_kit::base::popups_beyond_window(cx));
+    });
 }

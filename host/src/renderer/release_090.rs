@@ -365,6 +365,86 @@ impl RootView {
                 }
                 Some(d)
             }));
+        if let Some(sticky) = node.sticky_header {
+            diff = diff.sticky_header(sticky);
+        }
+        if let Some(ratio) = node.split_ratio {
+            diff = diff.split_ratio(ratio);
+        }
+        if let Some(mode) = mapping::parse_scrollbar_mode(node.scrollbar_mode.as_deref()) {
+            diff = diff.horizontal_scrollbar_mode(mode);
+        }
+        if !node.span_highlights.is_empty() {
+            let highlights = node.span_highlights.iter().filter_map(|v| {
+                let pos = position(v)?;
+                let span = v.get("span")?.as_array()?;
+                let start = span.first()?.as_u64()? as usize;
+                let end = span.get(1)?.as_u64()? as usize;
+                let mut h = DiffSpanHighlight::new(pos, start..end);
+                if let Some(bg) = v
+                    .get("bg")
+                    .or_else(|| v.get("background"))
+                    .and_then(Value::as_str)
+                    .and_then(extra::parse_hex_color)
+                {
+                    h = h.with_background(bg);
+                }
+                if let Some(fg) = v
+                    .get("color")
+                    .or_else(|| v.get("foreground"))
+                    .and_then(Value::as_str)
+                    .and_then(extra::parse_hex_color)
+                {
+                    h = h.with_foreground(fg);
+                }
+                if v.get("underline").and_then(Value::as_bool) == Some(true) {
+                    h = h.with_underline();
+                }
+                Some(h)
+            });
+            diff = diff.span_highlights(highlights);
+        }
+        if node.on_text_click.is_some() {
+            let emit = Self::action_emitter(cx);
+            let owned = key.to_string();
+            diff = diff.on_text_click(move |pos, _, _, cx| {
+                emit(
+                    overlay::QueuedAction::WidgetValue {
+                        key: owned.clone(),
+                        event: "text-click".into(),
+                        value: json!({
+                            "position": position_json(pos.position()),
+                            "offset": pos.offset(),
+                            "text": pos.text().as_ref(),
+                        }),
+                    },
+                    cx,
+                );
+                true
+            });
+        }
+        if node.on_text_hover.is_some() {
+            let emit = Self::action_emitter(cx);
+            let owned = key.to_string();
+            diff = diff.on_text_hover(move |pos, _, _, cx| {
+                emit(
+                    overlay::QueuedAction::WidgetValue {
+                        key: owned.clone(),
+                        event: "text-hover".into(),
+                        value: pos
+                            .map(|p| {
+                                json!({
+                                    "position": position_json(p.position()),
+                                    "offset": p.offset(),
+                                    "text": p.text().as_ref(),
+                                })
+                            })
+                            .unwrap_or(Value::Null),
+                    },
+                    cx,
+                );
+            });
+        }
         if node.on_click.is_some() {
             let emit = Self::action_emitter(cx);
             let owned = key.to_string();

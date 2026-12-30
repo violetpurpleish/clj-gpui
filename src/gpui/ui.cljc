@@ -239,30 +239,35 @@
   "Restore row and column ids from separate namespaces.
 
   Rows and columns can share a wire string (`:lang` vs `\"lang\"`)
-  without colliding. Cell payloads are `{:row … :col …}`. Export
-  dumps are not wrapped — they are headers/rows text."
-  [on-change rows columns]
-  (if (fn? on-change)
-    (let [row-id-map (option-id-map rows)
-          col-id-map (option-id-map columns)]
-      (fn [wire-value]
-        (on-change
-         (cond
-           (map? wire-value)
-           (let [row (table-payload-id wire-value :row)
-                 col (table-payload-id wire-value :col)]
-             (if (some? col)
-               {:row (resolve-option-id row-id-map row)
-                :col (resolve-option-id col-id-map col)}
-               (resolve-option-id row-id-map
-                                  (or row (table-payload-id wire-value :id)))))
-           (and (sequential? wire-value)
-                (not (string? wire-value))
-                (= 2 (count wire-value)))
-           {:row (resolve-option-id row-id-map (first wire-value))
-            :col (resolve-option-id col-id-map (second wire-value))}
-           :else (resolve-option-id row-id-map wire-value)))))
-    on-change))
+  without colliding. Cell payloads are `{:row … :col …}`. When
+  `multiple?` is true, sequential payloads are vectors of row ids.
+  Export dumps are not wrapped — they are headers/rows text."
+  ([on-change rows columns]
+   (wrap-table-callback on-change rows columns false))
+  ([on-change rows columns multiple?]
+   (if (fn? on-change)
+     (let [row-id-map (option-id-map rows)
+           col-id-map (option-id-map columns)]
+       (fn [wire-value]
+         (on-change
+          (cond
+            (and multiple? (sequential? wire-value) (not (string? wire-value)))
+            (mapv #(resolve-option-id row-id-map %) wire-value)
+            (map? wire-value)
+            (let [row (table-payload-id wire-value :row)
+                  col (table-payload-id wire-value :col)]
+              (if (some? col)
+                {:row (resolve-option-id row-id-map row)
+                 :col (resolve-option-id col-id-map col)}
+                (resolve-option-id row-id-map
+                                   (or row (table-payload-id wire-value :id)))))
+            (and (sequential? wire-value)
+                 (not (string? wire-value))
+                 (= 2 (count wire-value)))
+            {:row (resolve-option-id row-id-map (first wire-value))
+             :col (resolve-option-id col-id-map (second wire-value))}
+            :else (resolve-option-id row-id-map wire-value)))))
+     on-change)))
 
 (defn- wrap-sort-callback
   "Restore the original Clojure column id for Kit `perform_sort`."
@@ -281,12 +286,14 @@
 
 (defn- with-table-callbacks
   [opts rows columns ks]
-  (reduce (fn [m k]
-            (let [f (get m k)]
-              (cond-> m
-                (fn? f) (assoc k (wrap-table-callback f rows columns)))))
-          opts
-          ks))
+  (let [multiple? (true? (:multiple opts))]
+    (reduce (fn [m k]
+              (let [f (get m k)]
+                (cond-> m
+                  (fn? f) (assoc k (wrap-table-callback f rows columns
+                                                        (and multiple? (= k :on-change)))))))
+            opts
+            ks)))
 
 (defn- wire-table-selected
   "Row id string, or a cell map / `[row col]`. Maps are not `str`d."
@@ -430,7 +437,9 @@
   (cond
     (nil? x) nil
     (map? x)
-    (let [value (:value x)
+    (let [value (if (and (contains? x :y) (not (contains? x :value)))
+                  (:y x)
+                  (:value x))
           scalar-value? (or (nil? value)
                             (string? value)
                             (not (sequential? value)))
@@ -504,6 +513,19 @@
         (some? (:high x)) (assoc :high (:high x))
         (some? (:low x)) (assoc :low (:low x))
         (some? (:close x)) (assoc :close (:close x))
+        (some? (:x x)) (assoc :x (:x x))
+        (some? (:col x)) (assoc :col (:col x))
+        (some? (:row x)) (assoc :row (:row x))
+        (some? (:col-span x)) (assoc :col-span (:col-span x))
+        (some? (:row-span x)) (assoc :row-span (:row-span x))
+        (some? (:min-col-span x)) (assoc :min-col-span (:min-col-span x))
+        (some? (:min-row-span x)) (assoc :min-row-span (:min-row-span x))
+        (some? (:max-col-span x)) (assoc :max-col-span (:max-col-span x))
+        (some? (:max-row-span x)) (assoc :max-row-span (:max-row-span x))
+        (contains? x :locked) (assoc :locked (:locked x))
+        (contains? x :drag-handle-only) (assoc :drag-handle-only (:drag-handle-only x))
+        (contains? x :danger) (assoc :danger (:danger x))
+        (some? (:section x)) (assoc :section (str (:section x)))
         (some? (:source x)) (assoc :source (wire-id (:source x)))
         (some? (:source-range x)) (assoc :source-range (vec (:source-range x)))
         (some? (:source-pattern x)) (assoc :source-pattern (str (:source-pattern x)))
@@ -1249,14 +1271,18 @@
    (merge-widget {:type :shimmer :text (str text)} opts)))
 
 (defn kbd
-  "Keyboard shortcut chip. `stroke` is a GPUI keystroke such as `\"ctrl-s\"`.
+  "Keyboard shortcut chip. `stroke` is a GPUI keystroke such as `\"ctrl-s\"`,
+  or pass an options map with `:label` for custom keycap text (`Kbd::label`).
   `:appearance false` is plain formatted text (Kit default true).
   `:outline` is Kit `outline()`.
 
   (ui/kbd \"ctrl-s\")
-  (ui/kbd \"ctrl-s\" {:outline true})"
-  ([stroke]
-   {:type :kbd :text (str stroke)})
+  (ui/kbd \"ctrl-s\" {:outline true})
+  (ui/kbd {:label \"⌘K\"})"
+  ([stroke-or-opts]
+   (if (map? stroke-or-opts)
+     (merge {:type :kbd} stroke-or-opts)
+     {:type :kbd :text (str stroke-or-opts)}))
   ([stroke opts]
    (merge {:type :kbd :text (str stroke)} opts)))
 
@@ -1329,7 +1355,17 @@
   ([value opts]
    (let [opts (if (map? opts) opts {:on-change opts})
          raw (or (:items opts) (:options opts))
-         opts (with-option-callback (dissoc opts :items :options) raw)]
+         id-map (option-id-map raw)
+         opts (cond-> (with-option-callback (dissoc opts :items :options) raw)
+                (fn? (:on-reorder opts))
+                (update :on-reorder
+                        (fn [f]
+                          (fn [payload]
+                            (f (if (map? payload)
+                                 (-> payload
+                                     (update :from-id #(resolve-option-id id-map %))
+                                     (update :to-id #(resolve-option-id id-map %)))
+                                 payload))))))]
      (merge-widget {:type :tabs
                     :value (wire-id value)
                     :items (option-items raw)}
@@ -1691,6 +1727,7 @@
                       (keyword? (:fixed x)) (name (:fixed x))
                       :else (str (:fixed x))))
       (true? (:fixed-left x)) (assoc :fixed "left")
+      (true? (:fixed-right x)) (assoc :fixed "right")
       (and (map? x) (contains? x :resizable)) (assoc :resizable (:resizable x))
       (and (map? x) (contains? x :movable)) (assoc :movable (:movable x))
       (some? (:min-width x)) (assoc :min-width (:min-width x))
@@ -2202,7 +2239,7 @@
                         [:on-change :on-confirm])
                 (keyword? (:empty opts)) (update :empty name))]
      (merge-widget {:type :list
-                    :value (wire-id selected)
+                    :value (wire-selected selected)
                     :items (option-items raw)}
                    opts))))
 
@@ -2540,7 +2577,7 @@
          selected (:value opts)
          opts (with-nested-option-callback (dissoc opts :value) raw)]
      (merge-widget {:type :tree
-                    :value (wire-id selected)
+                    :value (wire-selected selected)
                     :items (into [] (keep tree-item) raw)}
                    opts))))
 
@@ -2850,7 +2887,7 @@
 
 (defn chart
   "Series chart. `kind` is `:line` (default), `:bar`, `:area`, `:pie`,
-  `:radar`, `:candlestick`, or `:sankey`.
+  `:radar`, `:candlestick`, `:sankey`, `:radial-bar`, or `:scatter`.
 
   Convenience helpers (`horizontal-bar-chart`, `radar-chart`, …) stay;
   `ui/chart` itself does not hide Kit 0.6 builders. Points are
@@ -2949,6 +2986,23 @@
   ([points] (chart :sankey points nil))
   ([points opts] (chart :sankey points opts)))
 
+(defn radial-bar-chart
+  "See `chart` with `:radial-bar`. Concentric radial progress rings.
+  Points are `{:id :label :value :color?}`. Options include `:max`,
+  `:inner-radius`, `:outer-radius`, `:start-angle` / `:end-angle` (radians),
+  `:track` (default true), `:interactive`, `:appear`, `:appear-key`, and
+  `:accessibility-label`."
+  ([points] (chart :radial-bar points nil))
+  ([points opts] (chart :radial-bar points opts)))
+
+(defn scatter-chart
+  "See `chart` with `:scatter`. Points have numeric `:x` and `:y` (or `:value`
+  / `:values` for multi-series with `:series`). Options include `:x-domain`,
+  `:y-domain`, `:y-axis`, `:y-tick-format`, `:name`, `:stroke`, `:interactive`,
+  `:appear`, `:appear-key`, and `:accessibility-label`."
+  ([points] (chart :scatter points nil))
+  ([points opts] (chart :scatter points opts)))
+
 (defn markdown
   "Markdown `TextView`. `:selectable` is Kit text selection (omit = true).
   `:frontmatter true` enables YAML frontmatter parsing and structured
@@ -3034,6 +3088,7 @@
    (let [raw (or pages [])
          opts (or opts {})
          opts (cond-> opts
+                (not (contains? opts :searchable)) (assoc :searchable true)
                 (keyword? (:group-variant opts)) (update :group-variant name))
          opts (assoc opts :on-change (wrap-settings-callback (:on-change opts) raw))]
      (merge-widget {:type :settings :items (option-items raw)}
@@ -4143,3 +4198,49 @@
   :leading or :trailing. :on-change receives window coordinates {:x :y} while
   dragging; the application owns the resized dimension."
   ([opts] (merge-widget {:type :resize-handle} opts)))
+
+(defn grid-layout
+  "Draggable, resizable dashboard grid (`GridLayout`). Give it a stable `:id`.
+  Each item in `items` has `:id`, `:col`, `:row`, `:col-span`, `:row-span`,
+  optional `:min-col-span` / `:min-row-span` / `:max-col-span` / `:max-row-span`,
+  `:locked`, `:drag-handle-only`, and `:content` (any widget).
+  Options: `:columns` (default 12), `:row-height` (px), `:compaction`
+  (`:vertical` default, `:horizontal`, or `:none`), `:draggable`, `:resizable`,
+  `:prevent-collision`, `:reflow`, `:selected`, `:on-change` (receives updated
+  area maps), `:on-select` (receives selected item id or nil),
+  `:accessibility-label`, `:accessibility-id`."
+  ([items] (grid-layout items nil))
+  ([items opts]
+   (let [raw (or items [])
+         opts (-> (or opts {})
+                  rewrite-selected)
+         selected (:value opts)
+         opts (cond-> (dissoc opts :items :value)
+                (keyword? (:compaction opts)) (update :compaction name)
+                (false? (:compaction opts)) (assoc :compaction "none")
+                (fn? (:on-select opts)) (update :on-select wrap-option-callback raw))]
+     (merge-widget {:type :grid-layout
+                    :value (wire-id selected)
+                    :items (option-items raw)}
+                   opts))))
+
+(defn grid-drag-handle
+  "Custom drag grip inside a `grid-layout` item with `:drag-handle-only true`.
+  Automatically binds to the enclosing grid item; pass `:grid-id` and `:item-id`
+  to target an item explicitly."
+  [& args]
+  (let [[style children] (split-style-children args)
+        style (cond-> style
+                (some? (:grid-id style)) (update :grid-id wire-id)
+                (some? (:item-id style)) (update :item-id wire-id))]
+    (assoc style
+           :type :grid-drag-handle
+           :children (flatten-children children))))
+
+(defn live-region
+  "Accessible live region (`LiveRegion`) whose text assistive technology
+  announces when it changes without moving focus. Keep `:id` stable.
+  Polite by default; pass `{:assertive true}` for urgent status."
+  ([text] (live-region text nil))
+  ([text opts]
+   (merge-widget {:type :live-region :text (str (or text ""))} opts)))

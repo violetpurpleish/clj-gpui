@@ -956,6 +956,36 @@ pub struct Item {
     /// Sankey custom label lines. When any node sets this, Kit `.labels()` wins.
     #[serde(default, rename = "label-lines")]
     pub label_lines: Vec<ChartLabelLine>,
+    /// ScatterChart x coordinate.
+    #[serde(default)]
+    pub x: Option<f64>,
+    /// GridLayout area geometry (0-based cell coordinates and spans).
+    #[serde(default)]
+    pub col: Option<usize>,
+    #[serde(default)]
+    pub row: Option<usize>,
+    #[serde(default, rename = "col-span")]
+    pub col_span: Option<usize>,
+    #[serde(default, rename = "row-span")]
+    pub row_span: Option<usize>,
+    #[serde(default, rename = "min-col-span")]
+    pub min_col_span: Option<usize>,
+    #[serde(default, rename = "min-row-span")]
+    pub min_row_span: Option<usize>,
+    #[serde(default, rename = "max-col-span")]
+    pub max_col_span: Option<usize>,
+    #[serde(default, rename = "max-row-span")]
+    pub max_row_span: Option<usize>,
+    #[serde(default)]
+    pub locked: Option<bool>,
+    #[serde(default, rename = "drag-handle-only")]
+    pub drag_handle_only: Option<bool>,
+    /// PopupMenuItem: destructive action styling.
+    #[serde(default)]
+    pub danger: Option<bool>,
+    /// Settings: optional SettingSection heading for grouping pages.
+    #[serde(default)]
+    pub section: Option<String>,
 }
 
 /// One line of a custom Sankey node label (`SankeyLabel`).
@@ -1063,6 +1093,98 @@ impl Content {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct Node {
+    // --- Kit 1.0–1.2 additions ---
+    #[serde(default, rename = "accessibility-id")]
+    pub accessibility_id: Option<String>,
+    #[serde(default, rename = "layout-direction")]
+    pub layout_direction: Option<String>,
+    #[serde(default, rename = "reduce-motion")]
+    pub reduce_motion: Option<String>,
+    #[serde(default, rename = "popups-beyond-window")]
+    pub popups_beyond_window: Option<bool>,
+    #[serde(default, rename = "window-menu")]
+    pub window_menu: Option<String>,
+    #[serde(default)]
+    pub compaction: Option<String>,
+    #[serde(default)]
+    pub draggable: Option<bool>,
+    #[serde(default, rename = "prevent-collision")]
+    pub prevent_collision: Option<bool>,
+    #[serde(default)]
+    pub reflow: Option<usize>,
+    #[serde(default, rename = "grid-id")]
+    pub grid_id: Option<String>,
+    #[serde(default, rename = "item-id")]
+    pub item_id: Option<String>,
+    #[serde(default)]
+    pub assertive: Option<bool>,
+    #[serde(default, rename = "start-angle")]
+    pub start_angle: Option<f32>,
+    #[serde(default, rename = "end-angle")]
+    pub end_angle: Option<f32>,
+    #[serde(default)]
+    pub track: Option<bool>,
+    #[serde(default, rename = "x-domain")]
+    pub x_domain: Option<[f64; 2]>,
+    #[serde(default, rename = "inner-radius-ratio")]
+    pub inner_radius_ratio: Option<f32>,
+    #[serde(default, rename = "multi-sort")]
+    pub multi_sort: Option<bool>,
+    #[serde(default, rename = "frozen-rows")]
+    pub frozen_rows: Option<usize>,
+    #[serde(default, rename = "scrollbar-mode")]
+    pub scrollbar_mode: Option<String>,
+    #[serde(default, rename = "on-reorder")]
+    pub on_reorder: Option<String>,
+    #[serde(default)]
+    pub indeterminate: Option<bool>,
+    #[serde(default)]
+    pub single: Option<bool>,
+    #[serde(default, rename = "highlight-matches")]
+    pub highlight_matches: Option<bool>,
+    #[serde(default, rename = "variable-item-height")]
+    pub variable_item_height: Option<bool>,
+    #[serde(default)]
+    pub stepper: Option<bool>,
+    #[serde(default, rename = "label-side")]
+    pub label_side: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub closable: Option<bool>,
+    #[serde(default, rename = "timeout-ms")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, rename = "window-controls")]
+    pub window_controls: Option<bool>,
+    #[serde(default, rename = "match-brackets")]
+    pub match_brackets: Option<bool>,
+    #[serde(default, rename = "gutter-style")]
+    pub gutter_style: Option<Value>,
+    #[serde(default, rename = "raw-html")]
+    pub raw_html: Option<bool>,
+    #[serde(default, rename = "on-task-toggle")]
+    pub on_task_toggle: Option<String>,
+    #[serde(default, rename = "on-link-hover")]
+    pub on_link_hover: Option<String>,
+    #[serde(default, rename = "time-zone")]
+    pub time_zone: Option<String>,
+    #[serde(default, rename = "sticky-header")]
+    pub sticky_header: Option<bool>,
+    #[serde(default, rename = "split-ratio")]
+    pub split_ratio: Option<f32>,
+    #[serde(default, rename = "span-highlights")]
+    pub span_highlights: Vec<Value>,
+    #[serde(default, rename = "on-text-click")]
+    pub on_text_click: Option<String>,
+    #[serde(default, rename = "on-text-hover")]
+    pub on_text_hover: Option<String>,
+    #[serde(default, rename = "uniform-item-height")]
+    pub uniform_item_height: Option<f32>,
+    #[serde(default, rename = "reveal-item")]
+    pub reveal_item: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+
     #[serde(default, rename = "icon-paths")]
     pub icon_paths: std::collections::HashMap<String, String>,
     #[serde(default, rename = "diff-mode")]

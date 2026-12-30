@@ -2,7 +2,6 @@
 
 use crate::catalog;
 use crate::protocol::{ButtonCustomVariantSpec, Node, StyledKeys};
-use chrono::Weekday;
 use gpui::{
     AnyElement, App, Axis, FontWeight, Hsla, ImageSource, IntoElement, Keystroke, Role,
     StyleRefinement, Styled, div, px,
@@ -19,14 +18,14 @@ use gpui_component::{
     checkbox::Checkbox,
     dialog::DialogButtonProps,
     group_box::GroupBoxVariant,
-    input::{Editor, Input, InputContentType, NumberInput, OtpInput, Textarea},
+    input::{Editor, GutterStyle, Input, InputContentType, NumberInput, OtpInput, Textarea},
     kbd::Kbd,
     label::{HighlightsMatch, Label},
     list::{List, ListDelegate},
     progress::Progress,
+    scroll::ScrollbarMode,
     shimmer::ShimmerStyle,
     skeleton::Skeleton,
-    slider::SliderScale,
     spinner::Spinner,
     switch::Switch,
     tab::TabVariant,
@@ -35,6 +34,7 @@ use gpui_component::{
 };
 use gpui_kit as gpui;
 use gpui_kit::component as gpui_component;
+use jiff::civil::Weekday;
 use serde_json::Value;
 use std::ops::Range;
 use std::path::Path;
@@ -126,6 +126,43 @@ pub fn table_state_flags(node: &Node) -> TableStateFlags {
     }
 }
 
+pub fn parse_scrollbar_mode(value: Option<&str>) -> Option<ScrollbarMode> {
+    match value.map(catalog::normalize).as_deref() {
+        Some("scrolling") => Some(ScrollbarMode::Scrolling),
+        Some("hover") => Some(ScrollbarMode::Hover),
+        Some("always") => Some(ScrollbarMode::Always),
+        _ => None,
+    }
+}
+
+pub fn parse_gutter_style(value: &Value) -> GutterStyle {
+    let mut style = GutterStyle::default();
+    if let Some(gap) = value.get("gap").and_then(Value::as_f64) {
+        style = style.with_gap(px(gap as f32));
+    }
+    if let Some(color) = value
+        .get("line-number-color")
+        .and_then(Value::as_str)
+        .and_then(crate::extra::parse_hex_color)
+    {
+        style = style.with_line_number_color(color);
+    }
+    if let Some(color) = value
+        .get("active-line-number-color")
+        .and_then(Value::as_str)
+        .and_then(crate::extra::parse_hex_color)
+    {
+        style = style.with_active_line_number_color(color);
+    }
+    if let Some(family) = value.get("line-number-font-family").and_then(Value::as_str) {
+        style = style.with_line_number_font_family(family.to_string());
+    }
+    if let Some(size) = value.get("line-number-font-size").and_then(Value::as_f64) {
+        style = style.with_line_number_font_size(px(size as f32));
+    }
+    style
+}
+
 /// Kit `DataTable` stripe / bordered / scrollbar. Omitted keeps Kit
 /// (stripe false, bordered true, both scrollbars true).
 pub fn apply_data_table_chrome<D: TableDelegate>(
@@ -140,6 +177,12 @@ pub fn apply_data_table_chrome<D: TableDelegate>(
     }
     if let Some(visible) = node.scrollbar {
         table = table.scrollbar_visible(visible, visible);
+    }
+    if let Some(mode) = parse_scrollbar_mode(node.scrollbar_mode.as_deref()) {
+        table = table.scrollbar_mode(mode);
+    }
+    if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+        table = table.accessibility_id(aid.to_string());
     }
     table
 }
@@ -372,6 +415,12 @@ pub fn kit_label(node: &Node) -> Label {
     }
     if let Some(matched) = spec.highlights {
         label = label.highlights(matched);
+    }
+    if let Some(selectable) = node.selectable {
+        label = label.selectable(selectable);
+    }
+    if let Some(id) = node.id.as_deref().filter(|s| !s.is_empty()) {
+        label = label.id(gpui::SharedString::from(id.to_string()));
     }
     label
 }
@@ -652,24 +701,24 @@ fn parse_dialog_button_variant(
 pub fn parse_first_day_of_week(value: Option<&serde_json::Value>) -> Weekday {
     match value {
         Some(serde_json::Value::Number(n)) => match n.as_i64().unwrap_or(0).rem_euclid(7) {
-            0 => Weekday::Sun,
-            1 => Weekday::Mon,
-            2 => Weekday::Tue,
-            3 => Weekday::Wed,
-            4 => Weekday::Thu,
-            5 => Weekday::Fri,
-            _ => Weekday::Sat,
+            0 => Weekday::Sunday,
+            1 => Weekday::Monday,
+            2 => Weekday::Tuesday,
+            3 => Weekday::Wednesday,
+            4 => Weekday::Thursday,
+            5 => Weekday::Friday,
+            _ => Weekday::Saturday,
         },
         Some(serde_json::Value::String(s)) => match catalog::normalize(s).as_str() {
-            "mon" | "monday" | "1" => Weekday::Mon,
-            "tue" | "tues" | "tuesday" | "2" => Weekday::Tue,
-            "wed" | "wednesday" | "3" => Weekday::Wed,
-            "thu" | "thur" | "thurs" | "thursday" | "4" => Weekday::Thu,
-            "fri" | "friday" | "5" => Weekday::Fri,
-            "sat" | "saturday" | "6" => Weekday::Sat,
-            _ => Weekday::Sun,
+            "mon" | "monday" | "1" => Weekday::Monday,
+            "tue" | "tues" | "tuesday" | "2" => Weekday::Tuesday,
+            "wed" | "wednesday" | "3" => Weekday::Wednesday,
+            "thu" | "thur" | "thurs" | "thursday" | "4" => Weekday::Thursday,
+            "fri" | "friday" | "5" => Weekday::Friday,
+            "sat" | "saturday" | "6" => Weekday::Saturday,
+            _ => Weekday::Sunday,
         },
-        _ => Weekday::Sun,
+        _ => Weekday::Sunday,
     }
 }
 
@@ -863,6 +912,12 @@ pub fn apply_switch_chrome(mut el: Switch, node: &Node) -> Switch {
     if let Some(label) = kit_accessibility_label(node) {
         el = el.accessibility_label(label);
     }
+    if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+        el = el.accessibility_id(aid.to_string());
+    }
+    if let Some(side) = node.label_side.as_deref() {
+        el = el.label_side(parse_side(Some(side), Side::Right));
+    }
     el
 }
 
@@ -871,6 +926,9 @@ pub fn apply_switch_chrome(mut el: Switch, node: &Node) -> Switch {
 pub fn apply_checkbox_kit_chrome(mut checkbox: Checkbox, node: &Node) -> Checkbox {
     if node.disabled {
         checkbox = checkbox.disabled(true);
+    }
+    if let Some(indeterminate) = node.indeterminate {
+        checkbox = checkbox.indeterminate(indeterminate);
     }
     checkbox = checkbox.with_size(parse_scale(node.control_size.as_deref()));
     if let Some(tooltip) = kit_tooltip(node) {
@@ -1153,6 +1211,20 @@ pub fn parse_toggle_variant(value: Option<&str>) -> ToggleVariant {
     match value.map(catalog::normalize) {
         Some(name) if name == "outline" => ToggleVariant::Outline,
         _ => ToggleVariant::Ghost,
+    }
+}
+
+/// Built-in slider value mapping. Replaces deprecated `SliderScale` while
+/// staying `PartialEq + Eq + Copy` for retained slider slot comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliderScale {
+    Linear,
+    Logarithmic,
+}
+
+impl SliderScale {
+    pub fn is_logarithmic(self) -> bool {
+        matches!(self, Self::Logarithmic)
     }
 }
 
@@ -1665,6 +1737,12 @@ pub fn apply_editor_chrome(mut editor: Editor, node: &Node) -> Editor {
     if let Some(role) = parse_button_role(node.role.as_deref()) {
         editor = editor.role(role);
     }
+    if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+        editor = editor.accessibility_id(aid.to_string());
+    }
+    if let Some(gutter) = node.gutter_style.as_ref() {
+        editor = editor.gutter_style(parse_gutter_style(gutter));
+    }
     if !node.context_menu.is_empty() {
         let items = node.context_menu.clone();
         let key = node
@@ -1691,6 +1769,12 @@ pub fn apply_number_input_chrome(mut input: NumberInput, node: &Node) -> NumberI
     }
     if let Some(focus) = node.focus_ring {
         input = input.focus_ring(focus);
+    }
+    if let Some(stepper) = node.stepper {
+        input = input.stepper(stepper);
+    }
+    if let Some(aid) = node.accessibility_id.as_deref().filter(|s| !s.is_empty()) {
+        input = input.accessibility_id(aid.to_string());
     }
     if let Some(prefix) = node
         .prefix
@@ -2509,15 +2593,21 @@ mod tests {
 
     #[test]
     fn first_day_of_week_parses_names_and_sunday_origin_numbers() {
-        assert_eq!(parse_first_day_of_week(Some(&json!("mon"))), Weekday::Mon);
+        assert_eq!(
+            parse_first_day_of_week(Some(&json!("mon"))),
+            Weekday::Monday
+        );
         assert_eq!(
             parse_first_day_of_week(Some(&json!("monday"))),
-            Weekday::Mon
+            Weekday::Monday
         );
-        assert_eq!(parse_first_day_of_week(Some(&json!(1))), Weekday::Mon);
-        assert_eq!(parse_first_day_of_week(Some(&json!(0))), Weekday::Sun);
-        assert_eq!(parse_first_day_of_week(None), Weekday::Sun);
-        assert_eq!(parse_first_day_of_week(Some(&json!("nope"))), Weekday::Sun);
+        assert_eq!(parse_first_day_of_week(Some(&json!(1))), Weekday::Monday);
+        assert_eq!(parse_first_day_of_week(Some(&json!(0))), Weekday::Sunday);
+        assert_eq!(parse_first_day_of_week(None), Weekday::Sunday);
+        assert_eq!(
+            parse_first_day_of_week(Some(&json!("nope"))),
+            Weekday::Sunday
+        );
     }
 
     #[test]

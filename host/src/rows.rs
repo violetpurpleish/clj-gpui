@@ -386,8 +386,10 @@ pub fn columns_from_items(items: &[Item]) -> Vec<Column> {
             if let Some(sort) = column_sort(item.sort.as_deref()) {
                 col = col.sort(sort);
             }
-            if column_fixed(item.fixed.as_deref()) {
-                col = col.fixed_left();
+            match column_fixed_side(item.fixed.as_deref()) {
+                Some("left") => col = col.fixed_left(),
+                Some("right") => col = col.fixed_right(),
+                _ => {}
             }
             if let Some(resizable) = item.resizable {
                 col = col.resizable(resizable);
@@ -416,6 +418,15 @@ fn column_sort(value: Option<&str>) -> Option<ColumnSort> {
     }
 }
 
+fn column_fixed_side(value: Option<&str>) -> Option<&'static str> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "left" | "true" | "start" => Some("left"),
+        "right" | "end" => Some("right"),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)]
 fn column_fixed(value: Option<&str>) -> bool {
     matches!(
         value.map(|s| s.trim().to_ascii_lowercase()),
