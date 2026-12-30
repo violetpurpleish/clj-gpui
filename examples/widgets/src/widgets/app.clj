@@ -1209,13 +1209,22 @@
                           :selected (:multi-rows state [:api :worker])
                           :on-change (set-key :multi-rows)}))
                (example "Live region, indeterminate checkbox & custom Kbd" "Screen-reader announcements and refined controls."
-                        (ui/hstack {:gap 12 :align :center}
-                                   (ui/button "Announce update"
-                                              #(swap! !state update :announce-count (fnil inc 0)))
-                                   (ui/live-region (str "Updates announced: " (:announce-count state 0))
-                                                   {:id "kit-120-live"})
-                                   (ui/checkbox false {:indeterminate true :text "Partial selection"})
-                                   (ui/kbd {:label "⌘K"}))))))
+                        (let [tri (:tri-state state :indeterminate)]
+                          (ui/hstack {:gap 12 :align :center}
+                                     (ui/button "Announce update"
+                                                #(swap! !state update :announce-count (fnil inc 0)))
+                                     (ui/live-region (str "Updates announced: " (:announce-count state 0))
+                                                     {:id "kit-120-live"})
+                                     (ui/checkbox (= tri :checked)
+                                                  #(swap! !state update :tri-state
+                                                          (fn [cur]
+                                                            (case (or cur :indeterminate)
+                                                              :indeterminate :checked
+                                                              :checked :unchecked
+                                                              :indeterminate)))
+                                                  "Partial selection"
+                                                  {:indeterminate (= tri :indeterminate)})
+                                     (ui/kbd {:label "⌘K"})))))))
 
 (def ^:private pages
   [{:id :kit-120
