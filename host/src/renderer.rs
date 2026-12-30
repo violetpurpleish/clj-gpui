@@ -4424,9 +4424,15 @@ impl RootView {
                     slot.suppress_select = true;
                 }
                 sync_list_multi_selection(&state, &selected_many, window, cx);
-                if let Some(slot) = self.lists.get_mut(key) {
-                    slot.suppress_select = false;
-                }
+                let key_owned = key.to_string();
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |this, _| {
+                        if let Some(slot) = this.lists.get_mut(&key_owned) {
+                            slot.suppress_select = false;
+                        }
+                    });
+                });
             } else {
                 sync_list_selection(&state, selected.as_deref(), window, cx);
             }
@@ -4471,23 +4477,39 @@ impl RootView {
                     // one batch so :on-change cannot rewire :on-confirm's id.
                     if is_multiple {
                         if let Some(slot) = this.lists.get(&key_owned)
-                            && let Some(callback) = slot.on_confirm.clone()
                             && let Some(id) = slot.state.read(cx).delegate().id_at(*ix)
                         {
-                            this.emit_value(callback, json!(id));
+                            this.callback_queue
+                                .push(overlay::QueuedAction::WidgetValue {
+                                    key: key_owned.clone(),
+                                    event: "confirm".into(),
+                                    value: json!(id),
+                                });
+                            let entity = cx.entity();
+                            cx.defer(move |cx| {
+                                entity.update(cx, |this, _| this.flush_callback_queue());
+                            });
                         }
                     } else {
                         emit_list_activation(this, &key_owned, *ix, cx);
                     }
                 }
                 ListEvent::Cancel => {
-                    if let Some(callback) =
+                    if is_multiple {
+                        this.callback_queue
+                            .push(overlay::QueuedAction::WidgetValue {
+                                key: key_owned.clone(),
+                                event: "change".into(),
+                                value: json!([]),
+                            });
+                        let entity = cx.entity();
+                        cx.defer(move |cx| {
+                            entity.update(cx, |this, _| this.flush_callback_queue());
+                        });
+                    } else if let Some(callback) =
                         this.lists.get(&key_owned).and_then(|s| s.on_change.clone())
                     {
-                        this.emit_value(
-                            callback,
-                            if is_multiple { json!([]) } else { Value::Null },
-                        );
+                        this.emit_value(callback, Value::Null);
                     }
                 }
             }
@@ -4505,16 +4527,22 @@ impl RootView {
                     if slot.suppress_select {
                         return;
                     }
-                    let Some(callback) = slot.on_change.clone() else {
-                        return;
-                    };
                     let list = slot.state.read(cx);
                     let ids: Vec<String> = list
                         .selected_indices(cx)
                         .into_iter()
                         .filter_map(|ix| list.delegate().id_at(ix))
                         .collect();
-                    this.emit_value(callback, json!(ids));
+                    this.callback_queue
+                        .push(overlay::QueuedAction::WidgetValue {
+                            key: key_sel.clone(),
+                            event: "change".into(),
+                            value: json!(ids),
+                        });
+                    let entity = cx.entity();
+                    cx.defer(move |cx| {
+                        entity.update(cx, |this, _| this.flush_callback_queue());
+                    });
                 },
             )
             .detach();
@@ -4527,11 +4555,22 @@ impl RootView {
                 searchable,
                 selectable,
                 multiple,
-                suppress_select: false,
+                suppress_select: multiple,
                 on_change: node.on_change.clone(),
                 on_confirm: node.on_confirm.clone(),
             },
         );
+        if multiple {
+            let key_owned = key.to_string();
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, |this, _| {
+                    if let Some(slot) = this.lists.get_mut(&key_owned) {
+                        slot.suppress_select = false;
+                    }
+                });
+            });
+        }
         state
     }
 
@@ -4805,27 +4844,58 @@ impl RootView {
                         });
                     }
                     TableEvent::DoubleClickedRow(ix) => {
-                        let include_change = !is_multiple
-                            && this
+                        if is_multiple {
+                            if let Some(row_id) = table.read(cx).delegate().id_at(*ix) {
+                                this.callback_queue
+                                    .push(overlay::QueuedAction::WidgetValue {
+                                        key: key_owned.clone(),
+                                        event: "confirm".into(),
+                                        value: json!(row_id),
+                                    });
+                                let entity = cx.entity();
+                                cx.defer(move |cx| {
+                                    entity.update(cx, |this, _| this.flush_callback_queue());
+                                });
+                            }
+                        } else {
+                            let include_change = this
                                 .tables
                                 .get_mut(&key_owned)
                                 .is_some_and(|s| s.coalesce.on_double_clicked_row(*ix));
-                        emit_table_row_activation(this, &key_owned, *ix, include_change, cx);
+                            emit_table_row_activation(this, &key_owned, *ix, include_change, cx);
+                        }
                     }
                     TableEvent::DoubleClickedCell(row, col) => {
-                        let include_change = !is_multiple
-                            && this
+                        if is_multiple {
+                            let tbl = table.read(cx);
+                            if let (Some(row_id), Some(col_id)) =
+                                (tbl.delegate().id_at(*row), tbl.delegate().col_id_at(*col))
+                            {
+                                this.callback_queue
+                                    .push(overlay::QueuedAction::WidgetValue {
+                                        key: key_owned.clone(),
+                                        event: "confirm".into(),
+                                        value: protocol::table_cell_payload(row_id, col_id),
+                                    });
+                                let entity = cx.entity();
+                                cx.defer(move |cx| {
+                                    entity.update(cx, |this, _| this.flush_callback_queue());
+                                });
+                            }
+                        } else {
+                            let include_change = this
                                 .tables
                                 .get_mut(&key_owned)
                                 .is_some_and(|s| s.coalesce.on_double_clicked_cell(*row, *col));
-                        emit_table_cell_activation(
-                            this,
-                            &key_owned,
-                            *row,
-                            *col,
-                            include_change,
-                            cx,
-                        );
+                            emit_table_cell_activation(
+                                this,
+                                &key_owned,
+                                *row,
+                                *col,
+                                include_change,
+                                cx,
+                            );
+                        }
                     }
                     TableEvent::ColumnWidthsChanged(_) => {
                         // Native widths live in Kit col_groups. Row-only and
@@ -4846,19 +4916,25 @@ impl RootView {
                     let Some(slot) = this.tables.get(&key_sel) else {
                         return;
                     };
-                    if slot.suppress_select {
+                    if slot.suppress_select || slot.state.read(cx).delegate().suppress_select() {
                         return;
                     }
-                    let Some(callback) = slot.on_change.clone() else {
-                        return;
-                    };
                     let table = slot.state.read(cx);
                     let ids: Vec<String> = table
                         .selected_rows(cx)
                         .into_iter()
                         .filter_map(|ix| table.delegate().id_at(ix))
                         .collect();
-                    this.emit_value(callback, json!(ids));
+                    this.callback_queue
+                        .push(overlay::QueuedAction::WidgetValue {
+                            key: key_sel.clone(),
+                            event: "change".into(),
+                            value: json!(ids),
+                        });
+                    let entity = cx.entity();
+                    cx.defer(move |cx| {
+                        entity.update(cx, |this, _| this.flush_callback_queue());
+                    });
                 },
             )
             .detach();
@@ -4878,10 +4954,21 @@ impl RootView {
                 on_confirm: node.on_confirm.clone().or(node.on_double_click.clone()),
                 on_export: node.on_export.clone(),
                 last_export: None,
-                suppress_select: false,
+                suppress_select: multiple,
                 coalesce: protocol::TableClickCoalesce::default(),
             },
         );
+        if multiple {
+            let key_owned = key.to_string();
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, |this, _| {
+                    if let Some(slot) = this.tables.get_mut(&key_owned) {
+                        slot.suppress_select = false;
+                    }
+                });
+            });
+        }
         self.flush_table_export(key, node, &state, cx);
         state
     }
@@ -4910,9 +4997,15 @@ impl RootView {
         state.update(cx, |table, cx| {
             table.set_selected_rows(indices, cx);
         });
-        if let Some(slot) = self.tables.get_mut(key) {
-            slot.suppress_select = false;
-        }
+        let key_owned = key.to_string();
+        let entity = cx.entity();
+        cx.defer(move |cx| {
+            entity.update(cx, |this, _| {
+                if let Some(slot) = this.tables.get_mut(&key_owned) {
+                    slot.suppress_select = false;
+                }
+            });
+        });
     }
 
     fn sync_table_selection(
@@ -5159,9 +5252,15 @@ impl RootView {
                     slot.suppress_select = true;
                 }
                 sync_tree_multi_selection(&state, &live, &selected_many, cx);
-                if let Some(slot) = self.trees.get_mut(key) {
-                    slot.suppress_select = false;
-                }
+                let key_owned = key.to_string();
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |this, _| {
+                        if let Some(slot) = this.trees.get_mut(&key_owned) {
+                            slot.suppress_select = false;
+                        }
+                    });
+                });
             } else {
                 sync_tree_selection(&state, &live, selected.as_deref(), cx);
             }
@@ -5186,16 +5285,22 @@ impl RootView {
                     if slot.suppress_select {
                         return;
                     }
-                    let Some(callback) = slot.on_change.clone() else {
-                        return;
-                    };
                     let tree = slot.state.read(cx);
                     let ids: Vec<String> = tree
                         .selected_indices()
                         .into_iter()
                         .filter_map(|ix| tree.entry(ix).map(|e| e.item().id.to_string()))
                         .collect();
-                    this.emit_value(callback, json!(ids));
+                    this.callback_queue
+                        .push(overlay::QueuedAction::WidgetValue {
+                            key: key_sel.clone(),
+                            event: "change".into(),
+                            value: json!(ids),
+                        });
+                    let entity = cx.entity();
+                    cx.defer(move |cx| {
+                        entity.update(cx, |this, _| this.flush_callback_queue());
+                    });
                 },
             )
             .detach();
@@ -5207,10 +5312,21 @@ impl RootView {
                 items,
                 fingerprint,
                 multiple,
-                suppress_select: false,
+                suppress_select: multiple,
                 on_change: node.on_change.clone(),
             },
         );
+        if multiple {
+            let key_owned = key.to_string();
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, |this, _| {
+                    if let Some(slot) = this.trees.get_mut(&key_owned) {
+                        slot.suppress_select = false;
+                    }
+                });
+            });
+        }
         state
     }
 

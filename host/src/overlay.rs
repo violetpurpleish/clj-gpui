@@ -1087,6 +1087,7 @@ impl QueuedAction {
                     "add-annotation" => node.on_add_annotation,
                     "click" => node.on_click,
                     "change" => node.on_change,
+                    "confirm" => node.on_confirm,
                     "current-change" => node.on_current_change,
                     "complete" => node.on_complete,
                     "submit" => node.on_submit,

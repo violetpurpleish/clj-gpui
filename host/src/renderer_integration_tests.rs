@@ -4382,20 +4382,60 @@ async fn kit_120_multi_selection_and_window_globals(cx: &mut TestAppContext) {
         "initial controlled multi-selection must not echo"
     );
 
-    // Native multi-selection updates emit full ID vectors.
+    // Native multi-selection updates emit full ID vectors via CallbackQueue,
+    // serializing behind wait_for_seq and resolving fresh callback IDs.
     cx.update(|cx| {
         table.update(cx, |t, cx| t.set_selected_rows([1, 2], cx));
         tree_state.update(cx, |t, cx| t.set_selected_indices([1], cx));
     });
     settle_root(handle, cx);
-    let events = callback_pairs(&drain(&cmd_rx));
-    assert!(
-        events.contains(&("tbl-change".into(), Some(json!(["r2", "r3"])))),
-        "expected table multi-select callback: {events:?}"
+    let first_cmds = drain(&cmd_rx);
+    let first_events = callback_pairs(&first_cmds);
+    assert_eq!(
+        first_events,
+        vec![("tbl-change".into(), Some(json!(["r2", "r3"])))],
+        "expected serialized table multi-select callback first: {first_events:?}"
     );
+
+    // Replace callback IDs in the next tree (simulating Clojure callback
+    // registry rotation) and acknowledge the first sequence: the queued tree
+    // selection must resolve to the NEW callback ID, never the stale one.
+    tree.children[0].value = Some(json!(["r2", "r3"]));
+    tree.children[0].on_change = Some("tbl-change-v2".into());
+    tree.children[2].on_change = Some("tr-change-v2".into());
+    event_tx
+        .send(HostEvent::tree(
+            tree.clone(),
+            callback_sequence(&first_cmds),
+            vec![],
+        ))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    let second_cmds = drain(&cmd_rx);
+    let second_events = callback_pairs(&second_cmds);
+    assert_eq!(
+        second_events,
+        vec![("tr-change-v2".into(), Some(json!(["n2"])))],
+        "queued selection must resolve fresh callback ID: {second_events:?}"
+    );
+
+    // Controlled multi-selection update with different rows must not echo.
+    tree.children[0].value = Some(json!(["r1"]));
+    tree.children[2].value = Some(json!(["n2"]));
+    event_tx
+        .send(HostEvent::tree(
+            tree.clone(),
+            callback_sequence(&second_cmds),
+            vec![],
+        ))
+        .await
+        .unwrap();
+    settle_root(handle, cx);
+    assert_eq!(table.read_with(cx, |t, cx| t.selected_rows(cx)), vec![0]);
     assert!(
-        events.contains(&("tr-change".into(), Some(json!(["n2"])))),
-        "expected tree multi-select callback: {events:?}"
+        callback_pairs(&drain(&cmd_rx)).is_empty(),
+        "controlled multi-selection update must not echo"
     );
 
     // Omitting root globals restores defaults.
